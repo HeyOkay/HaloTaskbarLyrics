@@ -51,6 +51,17 @@ public sealed class Settings
     public bool Locked { get; set; } = true;
     /// <summary>Right edge of the widget sticks to the system tray and follows it when icons appear or disappear.</summary>
     public bool DockToTray { get; set; } = true;
+    /// <summary>
+    /// Правый край виджета — у кнопки «Пуск» Windows 11, то есть слева от значков приложений (панель по центру);
+    /// виджет едет вместе со значками. Взаимоисключается с DockToTray.
+    /// </summary>
+    public bool DockToIcons { get; set; }
+    /// <summary>
+    /// То же, но правый край — у самого левого значка приложения (не у «Пуска»): для мода Windhawk
+    /// «Start button always on the left», где «Пуск» стоит у края панели, а значки — по центру.
+    /// Взаимоисключается с DockToTray и DockToIcons.
+    /// </summary>
+    public bool DockToFirstIcon { get; set; }
     /// <summary>Раз в сутки проверять, не вышла ли новая версия (GitHub Releases).</summary>
     public bool AutoUpdate { get; set; } = true;
     /// <summary>Журнал диагностики (diagnostics.log) — для разбора проблем, по умолчанию выключен.</summary>

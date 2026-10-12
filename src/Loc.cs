@@ -57,6 +57,8 @@ public static class L
         ["openLrc"] = ("Open my .lrc folder", "Открыть папку со своими .lrc"),
         ["lock"] = ("Lock position", "Закрепить на месте"),
         ["dockTray"] = ("Stick to the system tray", "Прижать к трею"),
+        ["dockIcons"] = ("Stick to the left of taskbar icons", "Прижать слева к значкам панели"),
+        ["dockFirstIcon"] = ("Stick to the first app icon (Start on the left)", "Прижать к первому значку («Пуск» слева)"),
         ["autostart"] = ("Start with Windows", "Запускать вместе с Windows"),
         ["startButton"] = ("Custom Start button", "Своя кнопка «Пуск»"),
         ["language"] = ("Language", "Язык"),

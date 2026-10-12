@@ -21,11 +21,15 @@ public partial class App : Application
         // Только один экземпляр
         _mutex = new Mutex(true, "HaloTaskbarLyrics.SingleInstance", out bool created);
         // Запуск после обновления: старая версия ещё закрывается — ждём, пока она отпустит мьютекс
-        if (!created && e.Args.Contains(Updater.AfterUpdateArg))
+        bool restarted = e.Args.Contains(RestartArg);
+        if (!created && (e.Args.Contains(Updater.AfterUpdateArg) || restarted))
         {
             try { created = _mutex.WaitOne(TimeSpan.FromSeconds(15)); }
             catch (AbandonedMutexException) { created = true; }
         }
+        // Перезапуск после перезапуска Проводника: даём новой панели задач пару секунд «устояться» —
+        // сразу после появления встроиться в неё не получалось
+        if (created && restarted) Thread.Sleep(2000);
         if (!created)
         {
             // Программа уже запущена. Повторный запуск — «спасательный круг»: если встроенный виджет
@@ -61,21 +65,28 @@ public partial class App : Application
         w.Show();
     }
 
+    /// <summary>Аргумент запуска: программа перезапустила сама себя (после перезапуска Проводника).</summary>
+    public const string RestartArg = "--restart";
+
     /// <summary>
-    /// Встроенный виджет уничтожается вместе с панелью задач, когда перезапускается Проводник.
-    /// Ждём новую панель и создаём виджет заново.
+    /// Проводник перезапустился — виджет остался внутри старой панели задач, и его не видно.
+    /// Проще всего перезапустить программу целиком: новая копия встроится в новую панель, как при обычном запуске.
     /// </summary>
-    public static void RecreateOverlay()
+    public static void Restart()
     {
         if (Exiting) return;
-        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        t.Tick += (_, _) =>
+        Exiting = true;
+        Diag.Write("Restarting the program (Explorer restarted)");
+        try
         {
-            if (Native.TaskbarHandle() == IntPtr.Zero) return;
-            t.Stop();
-            try { ShowOverlay(); } catch (Exception ex) { Log(ex.ToString()); }
-        };
-        t.Start();
+            if (Environment.ProcessPath is { } exe)
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, RestartArg)
+                    { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! });
+        }
+        catch (Exception ex) { Log(ex.ToString()); }
+        // Не Shutdown: закрыть «осиротевший» виджет Windows не даёт, и программа могла зависнуть.
+        // Настройки сохраняются сразу при изменении, терять нечего; новая копия ждёт, пока эта завершится
+        Environment.Exit(0);
     }
 
     public static void Log(string text)

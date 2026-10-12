@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -63,6 +63,15 @@ public partial class OverlayWindow : Window
     int? _trayLeft;             // левая граница трея, физ. пиксели
     int _trayButton;            // ширина кнопки трея, физ. пиксели (0 — неизвестна)
     bool _trayBusy;
+    // ---- Режим «Прижать слева к значкам» (DockToIcons — к «Пуску», DockToFirstIcon — к первому значку) ----
+    bool IconsDock => _settings.DockToIcons || _settings.DockToFirstIcon;
+    readonly DispatcherTimer _iconsTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    int? _iconsLeft;            // левый край кнопки «Пуск» Windows (= начало ряда значков), физ. пиксели — куда едем
+    int _iconsSlot;             // ширина кнопки «Пуск», физ. пиксели: кольцо стоит в такой же «ячейке», как значок
+    double? _iconsShown;        // где сейчас правый край виджета (плавно едет к _iconsLeft)
+    long _iconsHoldUntil;       // до этого момента не едем вправо (см. RefreshIcons)
+    bool _iconsBusy;
+    int _embedFails;            // сколько раз подряд не удалось встроиться в панель (пробуем снова каждую секунду)
     bool _embedOff;             // встраивание в панель не удалось или выключено «спасательным кругом» (до перезапуска)
     int _buttonOddHits;         // сколько проверок подряд стрелка трея «необычной» ширины
     int _fullscreenHits;        // сколько проверок подряд поверх панели полноэкранное окно
@@ -136,6 +145,9 @@ public partial class OverlayWindow : Window
             Native.OwnChildren.Add(_hwnd);
             Native.MakeToolWindow(_hwnd); // не в Alt+Tab и не забирает фокус
             HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+            // Прижаты к трею: пока не узнали его границу, виджет невидим — иначе он на долю секунды
+            // появлялся сильно левее и потом перепрыгивал на место (см. Reveal)
+            if (_settings.DockToTray || IconsDock) Opacity = 0;
             Attach();
             PlaceWindow();
             DiagState("Started");
@@ -152,6 +164,10 @@ public partial class OverlayWindow : Window
             catch (Exception ex) { App.Log(ex.ToString()); ShowStatus(SymError, L.S("noSmtc")); }
             _slow.Start();
             _trayTimer.Start();
+            RefreshTray(); // граница трея — сразу, не дожидаясь первого тика (0,4 с)
+            _iconsTimer.Start();
+            RefreshIcons();
+            _ = RevealLaterAsync();
             if (Updater.Configured && _settings.AutoUpdate) _updateTimer.Start();
             CompositionTarget.Rendering += OnRender; // ~60 кадров/с для плавной заливки
             UpdateStartButton();
@@ -166,27 +182,48 @@ public partial class OverlayWindow : Window
             Native.OwnChildren.Remove(_hwnd);
             _slow.Stop();
             _trayTimer.Stop();
+            _iconsTimer.Stop();
             _updateTimer.Stop();
             _audio.Dispose();
             if (_winEventHook != IntPtr.Zero) Native.UnhookWinEvent(_winEventHook);
-            // Встроенный виджет закрывается сам, когда перезапускается Проводник, — создаём его заново
-            if (!App.Exiting) Diag.Write("Widget closed (Explorer restarted?) — waiting for a new taskbar");
-            App.RecreateOverlay();
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            Theme.AccentChanged -= OnAccentChanged;
+            // Виджет закрылся не по «Выходу» (например, его уничтожил перезапуск Проводника) — перезапускаем программу
+            if (!App.Exiting) { Diag.Write("Widget closed (Explorer restarted?)"); App.Restart(); }
         };
 
         _slow.Tick += async (_, _) => { KeepOnTaskbar(); UpdateStartButton(); await PollAsync(); };
         // Трей проверяем чаще: когда появляется новый значок, виджет должен уступить место сразу
         _trayTimer.Tick += (_, _) => RefreshTray();
+        _iconsTimer.Tick += (_, _) => RefreshIcons();
         _updateTimer.Tick += async (_, _) =>
         {
             _updateTimer.Interval = TimeSpan.FromHours(24);
             await CheckUpdatesAsync(manual: false);
         };
 
-        SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.Invoke(ApplyTheme);
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         // Акцент сменился (в том числе Windows подобрала его под новые обои) — перекрашиваемся сразу
-        Theme.AccentChanged += () => Dispatcher.BeginInvoke(new Action(ApplyTheme));
+        Theme.AccentChanged += OnAccentChanged;
 
+    }
+
+    // Отписываемся при закрытии: после перезапуска Проводника создаётся новый виджет, а старый не должен
+    // оставаться подписанным на системные события
+    void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e) => Dispatcher.Invoke(ApplyTheme);
+    void OnAccentChanged() => Dispatcher.BeginInvoke(new Action(ApplyTheme));
+
+    /// <summary>Виджет был невидим, пока искали границу трея, — показываем.</summary>
+    void Reveal()
+    {
+        if (Opacity < 1) Opacity = 1;
+    }
+
+    /// <summary>Трей так и не нашёлся (или прижатие выключено) — всё равно показываемся через 1,5 с.</summary>
+    async Task RevealLaterAsync()
+    {
+        await Task.Delay(1500);
+        Reveal();
     }
 
     // ---------------- Для панели с текстом (LyricsFlyout) ----------------
@@ -353,6 +390,7 @@ public partial class OverlayWindow : Window
     /// <summary>Каждый кадр: смена строки + заливка пропетого.</summary>
     void OnRender(object? sender, EventArgs e)
     {
+        StepIcons();
         AnimateRing();
         UpdateHitZone();
         // Панель с текстом открыта — строка на панели задач плавно прячется (кольцо остаётся)
@@ -865,7 +903,8 @@ public partial class OverlayWindow : Window
     void UpdateStartCover(double s)
     {
         var rect = _start?.VisibleRect;
-        bool want = rect != null && Native.IsTaskbarActive();
+        // Пока копию держат нажатой — не прячем её, иначе клик потеряется
+        bool want = rect != null && (Native.IsTaskbarActive() || _startCover?.IsPressed == true);
         if (want && _startCover == null)
         {
             var c = new StartButton(cover: true);
@@ -874,7 +913,9 @@ public partial class OverlayWindow : Window
             _startCover = c;
             c.Show();
         }
+        if (_start != null) _start.Twin = _startCover; // общее нажатие у кнопки и её копии
         if (_startCover is not { } cover) return;
+        cover.Twin = _start;
         if (want && _start is { } sb) cover.Follow(rect, sb.PlateColor, sb.PlateShown);
         else cover.Follow(null, default, false);
         cover.Animate(s);
@@ -1232,8 +1273,15 @@ public partial class OverlayWindow : Window
             int? docked = _settings.DockToTray && _trayLeft is int tl && tl > tb.Left + w && tl <= tb.Right
                 ? tl - w
                 : null;
+            int slot = _trayButton;
+            // Прижаты слева к значкам: правый край — у кнопки «Пуск» Windows (там, где она сейчас на экране)
+            if (docked == null && IconsDock && _iconsShown is double il && (int)Math.Round(il) - w >= tb.Left)
+            {
+                docked = (int)Math.Round(il) - w;
+                slot = _iconsSlot;
+            }
             x = desiredX ?? docked ?? _settings.X ?? tb.Left + (int)(12 * scale);
-            ApplyDockPadding(docked != null && desiredX == null, scale);
+            ApplyDockPadding(docked != null && desiredX == null, scale, slot);
             x = Math.Max(tb.Left, Math.Min(x, tb.Right - w));
             y = tb.Top;
         }
@@ -1313,6 +1361,16 @@ public partial class OverlayWindow : Window
     {
         if (_hwnd == IntPtr.Zero || _dragging) return;
 
+        // Проводник перезапустился: панель задач создана заново, а виджет остался внутри старой, уже
+        // несуществующей, — его не видно, и встроиться в новую панель «на ходу» не получается (Embed failed).
+        // Как только новая панель появилась — перезапускаем программу целиком
+        if (_embedded && Native.TaskbarHandle() is var newTaskbar && newTaskbar != IntPtr.Zero && Native.GetParent(_hwnd) != newTaskbar)
+        {
+            Diag.Write("Taskbar was recreated (Explorer restarted)");
+            App.Restart();
+            return;
+        }
+
         // Встроенный виджет прячется вместе с панелью задач сам. Отдельное окно прячется, когда поверх
         // панели полноэкранная игра/видео — только если это держится 2 проверки подряд: иначе короткие
         // всплывающие окна (трей, меню «Пуск», уведомления) заставляли кольцо мигать
@@ -1383,13 +1441,19 @@ public partial class OverlayWindow : Window
             if (_embedded && Native.GetParent(_hwnd) == taskbar) return;
             if (Native.Embed(_hwnd, taskbar))
             {
-                Diag.Write("Embedded into the taskbar");
+                bool recovered = _embedFails > 0;
+                Diag.Write(recovered ? $"Embedded into the taskbar after {_embedFails} failed attempts" : "Embedded into the taskbar");
+                _embedFails = 0;
                 _embedded = true;
                 Native.RaiseChild(_hwnd);
+                if (recovered) UpdateStartButton(); // своя кнопка «Пуск» живёт только во встроенном режиме
                 return;
             }
-            App.Log("Embed into taskbar failed — using a separate window");
-            _embedOff = true; // не вышло — до перезапуска программы работаем отдельным окном
+            // Не вышло (например, панель задач только что пересоздана) — пока работаем отдельным окном,
+            // но не сдаёмся: KeepOnTaskbar раз в секунду пробует встроиться снова. Раньше после первой же
+            // неудачи виджет до перезапуска оставался отдельным окном: пропадала своя кнопка «Пуск»,
+            // а Win+D иногда прятал виджет
+            if (_embedFails++ == 0) App.Log($"Embed into taskbar failed (error {Native.EmbedError}) — using a separate window for now, will keep trying");
         }
 
         if (_embedded) { Native.Unembed(_hwnd); _embedded = false; }
@@ -1446,10 +1510,12 @@ public partial class OverlayWindow : Window
     {
         base.OnMouseMove(e);
         if (!_dragging || !Native.GetCursorPos(out var p)) return;
-        if (_settings.DockToTray)
+        if (_settings.DockToTray || IconsDock)
         {
             if (Math.Abs(p.X - _dragStartCursorX) < 4) return; // просто клик — не отцепляем
-            _settings.DockToTray = false; // потащили мышью — отцепляемся от трея
+            _settings.DockToTray = false; // потащили мышью — отцепляемся от трея и от значков
+            _settings.DockToIcons = false;
+            _settings.DockToFirstIcon = false;
             _settings.Save();
         }
         var x = PlaceWindow(_dragStartWindowX + (p.X - _dragStartCursorX));
@@ -1541,6 +1607,12 @@ public partial class OverlayWindow : Window
             Item("alignCenter", () => SetAlign("center"), _settings.Align is not ("left" or "right")),
             Item("alignRight", () => SetAlign("right"), _settings.Align == "right"),
         };
+        // Windows 10: «Пуск» всегда у левого края — слева от значков места нет, пункт не показываем
+        if (Native.WindowsBuild >= 22000)
+        {
+            place.Insert(1, Item("dockIcons", () => ToggleDockIcons(false), _settings.DockToIcons));
+            place.Insert(2, Item("dockFirstIcon", () => ToggleDockIcons(true), _settings.DockToFirstIcon));
+        }
 
         var theme = new List<MenuEntry>
         {
@@ -1655,9 +1727,10 @@ public partial class OverlayWindow : Window
     /// Кольцо стоит в своей колонке справа. У трея колонка ровно в ширину кнопки трея, а отступ справа нулевой:
     /// кольцо встаёт как ещё один значок — с тем же шагом, что и значки в трее.
     /// </summary>
-    void ApplyDockPadding(bool docked, double scale)
+    void ApplyDockPadding(bool docked, double scale, int slot)
     {
-        double column = docked && _trayButton > 0 ? _trayButton / scale : 24;
+        // Прижаты к трею или к значкам: колонка кольца шириной со значок рядом — кольцо стоит как ещё один значок
+        double column = docked && slot > 0 ? slot / scale : 24;
         if (RingColumn.Width.Value != column) RingColumn.Width = new GridLength(column);
         var p = new Thickness(10, 0, docked ? 0 : 6, 0);
         if (Root.Padding != p) Root.Padding = p;
@@ -1666,10 +1739,70 @@ public partial class OverlayWindow : Window
     void ToggleDock()
     {
         _settings.DockToTray = !_settings.DockToTray;
+        if (_settings.DockToTray) { _settings.DockToIcons = false; _settings.DockToFirstIcon = false; }
         _settings.Save();
         _trayLeft = null;
         if (_settings.DockToTray) RefreshTray();
         else PlaceWindow();
+    }
+
+    /// <param name="firstIcon">false — «Прижать слева к значкам» (к «Пуску»), true — «к первому значку».</param>
+    void ToggleDockIcons(bool firstIcon)
+    {
+        bool on = !(firstIcon ? _settings.DockToFirstIcon : _settings.DockToIcons);
+        _settings.DockToIcons = on && !firstIcon;
+        _settings.DockToFirstIcon = on && firstIcon;
+        if (on) _settings.DockToTray = false;
+        _settings.Save();
+        _iconsLeft = null;
+        _iconsShown = null;
+        if (on) RefreshIcons();
+        PlaceWindow();
+    }
+
+    /// <summary>
+    /// 10 раз в секунду в фоне узнаём, где кнопка «Пуск» Windows (начало ряда значков). Когда приложение
+    /// открывается, значки съезжают влево почти сразу — едем сразу. Когда закрывается, Windows сообщает
+    /// новое место заранее, а значки трогаются только через ~0,4 с: если поехать вправо сразу, строка
+    /// наехала бы на ещё стоящую кнопку «Пуск». Поэтому вправо едем с задержкой.
+    /// </summary>
+    void RefreshIcons()
+    {
+        if (!IconsDock || _iconsBusy) return;
+        _iconsBusy = true;
+        bool first = _settings.DockToFirstIcon;
+        Task.Run(() => first ? IconsLocator.FindFirstIcon() : IconsLocator.FindStart()).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _iconsBusy = false;
+            if (t.Status != TaskStatus.RanToCompletion || t.Result is not { } r || !IconsDock || first != _settings.DockToFirstIcon) return;
+            _iconsSlot = r.Width;
+            if (r.Left == _iconsLeft) return;
+            long now = Environment.TickCount64;
+            if (_iconsShown is not double shown)
+            {
+                // Первый раз — сразу на место (и показываемся, если прятались при запуске)
+                _iconsLeft = r.Left;
+                _iconsShown = r.Left;
+                if (!_dragging) PlaceWindow();
+                Reveal();
+                return;
+            }
+            // Сдвиг вправо (приложение закрылось): ждём, пока значки тронутся. Ожидание не продлеваем,
+            // если Windows за время сдвига сообщает место несколько раз
+            if (r.Left > shown && _iconsHoldUntil <= now && (_iconsLeft ?? 0) <= shown + 0.5) _iconsHoldUntil = now + 400;
+            Diag.Write($"Icons: start button at {r.Left} (was {_iconsLeft}), widget edge {shown:0}");
+            _iconsLeft = r.Left;
+        })));
+    }
+
+    /// <summary>Каждый кадр: правый край виджета плавно едет за кнопкой «Пуск» (~0,2 с, мягко в конце).</summary>
+    void StepIcons()
+    {
+        if (!IconsDock || _dragging || _iconsLeft is not int target || _iconsShown is not double shown) return;
+        if (Math.Abs(target - shown) < 0.5) { if (shown != target) { _iconsShown = target; PlaceWindow(); } return; }
+        if (target > shown && Environment.TickCount64 < _iconsHoldUntil) return;
+        _iconsShown = shown + (target - shown) * 0.22;
+        PlaceWindow();
     }
 
     /// <summary>Раз в секунду в фоне ищем границу трея; если она сдвинулась — переставляем строку.</summary>
@@ -1720,6 +1853,7 @@ public partial class OverlayWindow : Window
             _trayLeft = tray.Left;
             if (tray.Button > 0 || _trayButton == 0) _trayButton = tray.Button; // стрелку не нашли — помним прежнюю ширину
             if (!_dragging) PlaceWindow();
+            Reveal(); // граница трея известна и виджет уже на месте — показываемся
         })));
     }
 

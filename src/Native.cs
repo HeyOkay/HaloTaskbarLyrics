@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Media;
 
@@ -96,10 +96,14 @@ internal static class Native
         int style = GetWindowLong(h, GWL_STYLE);
         SetWindowLong(h, GWL_STYLE, (style & ~WS_POPUP) | WS_CHILD);
         SetParent(h, taskbar);
+        EmbedError = Marshal.GetLastWin32Error();
         if (GetParent(h) == taskbar) return true;
         SetWindowLong(h, GWL_STYLE, style); // не получилось — возвращаем как было
         return false;
     }
+
+    /// <summary>Код ошибки Windows последней попытки встроиться (для журнала диагностики).</summary>
+    public static int EmbedError;
 
     /// <summary>Снова обычное отдельное окно.</summary>
     public static void Unembed(IntPtr h)

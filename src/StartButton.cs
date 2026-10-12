@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -40,6 +40,14 @@ internal sealed class StartButton : Window
     Native.RECT _placed;
     double _fade, _press;
     bool _pressed, _startOpen, _startWasOpen;
+
+    /// <summary>
+    /// Пара «встроенная кнопка ↔ копия поверх всех». Нажатие у них общее: копия появляется и прячется
+    /// посреди клика (панель задач стала активной или перестала), и раньше анимация сжатия обрывалась —
+    /// нажимали одну кнопку, а видно было другую, ненажатую.
+    /// </summary>
+    internal StartButton? Twin;
+    internal bool IsPressed => _pressed;
     Native.WinEventProc? _reorder; // держим ссылку, иначе сборщик мусора удалит обработчик
     IntPtr _reorderHook, _foregroundHook;
     int _raises;                  // сколько раз пришлось подниматься над содержимым панели (для журнала)
@@ -50,6 +58,32 @@ internal sealed class StartButton : Window
     DateTime _uiaFound;           // когда последний раз искали элемент заново
     string? _lookupError;         // почему не нашли (для журнала диагностики)
     Native.RECT? _taskbarAtFound; // панель задач, на которой кнопку нашли в последний раз
+
+    // ---- Сдвиг кнопки (на панели по центру открылось или закрылось приложение) ----
+    // Значки Windows съезжают плавно, а наша кнопка — отдельное окно поверх панели и успевает за ними
+    // только с отставанием в 1–3 кадра: настоящая кнопка выглядывала. Приклеить намертво снаружи нельзя
+    // (так умеют только программы, встраивающиеся в сам Проводник), поэтому на время сдвига наша кнопка
+    // плавно растворяется (видна обычная кнопка Windows), а когда всё встало — так же плавно появляется
+    // на новом месте. 12.10.2026 пробовали слежение по снимкам экрана, по замеренной кривой и растянутую
+    // на время сдвига подложку — пользователь отверг, оставили растворение
+    const int PollMs = 50;            // как часто узнаём место кнопки у Windows
+    // Сколько кнопка спрятана, считая от начала сдвига: приложение открылось (значки едут влево) /
+    // закрылось (вправо). 12.10 подобрано с пользователем
+    const int HideOpenMs = 380, HideCloseMs = 580;
+    int _hideMs;
+    long _hideStart, _shownAt;
+    // Во время сдвига Windows сообщает место «вразнобой»: при открытии сначала промежуточное, потом конечное;
+    // при закрытии — сначала конечное, потом снова старое и промежуточные (пока значки едут). Поэтому
+    // конечным считаем самое дальнее от старого места, а промежуточные сразу после показа не замечаем —
+    // иначе кнопка пряталась второй раз, и после закрытия приложения появлялась вдвое дольше
+    const int IgnoreAfterShowMs = 800;
+    const double FadeOutMs = 100, FadeInMs = 180;
+    bool _hiding;                     // идёт сдвиг: кнопка растворена
+    Native.RECT _hideFrom;            // где стояла кнопка, когда начался сдвиг
+    Native.RECT _pending;             // куда встанем, когда сдвиг закончится
+    long _lastAnimAt, _sampledAt;
+    double _vis = 1;                  // видимость всей кнопки вместе с подложкой, 0…1
+    Grid? _root;
 
     public StartButton(bool cover = false)
     {
@@ -97,6 +131,7 @@ internal sealed class StartButton : Window
         root.Children.Add(_plate);
         root.Children.Add(_glyph);
         Content = root;
+        _root = root;
 
         SourceInitialized += (_, _) =>
         {
@@ -160,15 +195,19 @@ internal sealed class StartButton : Window
         if (_hwnd == IntPtr.Zero || !_shown || !(_embedded || _cover)) return;
 
         if (_cover) { if (Native.NeedsRaise(_hwnd)) Native.BringToTop(_hwnd); }
-        else KeepOnTop();
+        else { KeepOnTop(); StepHide(); }
 
         _startOpen = Native.IsStartMenuForeground();
         _fade += (1 - _fade) * 0.06;
 
         // Как у кольца: нажали — быстро сжимается в залитый квадратик, отпустили — пружинит обратно
-        bool dot = _pressed;
-        _press += ((dot ? 1 : 0) - _press) * (dot ? 0.35 : 0.2);
-        if (_press < 0.002) _press = 0;
+        bool dot = _pressed || (Twin?._pressed ?? false);
+        if (_cover && Twin != null) _press = Twin._press; // встроенная кнопка уже посчитала этот кадр — просто повторяем
+        else
+        {
+            _press += ((dot ? 1 : 0) - _press) * (dot ? 0.35 : 0.2);
+            if (_press < 0.002) _press = 0;
+        }
         double pr = _press;
         _glyph.Opacity = _fade * (0.45 + 0.40 * s + (0.55 - 0.40 * s) * pr);
         _scale.ScaleX = _scale.ScaleY = (1 + 0.12 * s) * (1 - 0.55 * pr);
@@ -179,7 +218,7 @@ internal sealed class StartButton : Window
     // ---------------- Копия «поверх всех» ----------------
 
     /// <summary>Где сейчас стоит встроенная кнопка (null — спрятана). Для копии.</summary>
-    internal Native.RECT? VisibleRect => _shown ? _button : null;
+    internal Native.RECT? VisibleRect => _shown && !_hiding ? _button : null;
     internal Color PlateColor => _plateBrush.Color;
     internal bool PlateShown => _plate.Visibility == Visibility.Visible;
 
@@ -241,7 +280,6 @@ internal sealed class StartButton : Window
     /// </summary>
     async Task WatchAsync(CancellationToken ct)
     {
-        int n = 0;
         while (!ct.IsCancellationRequested)
         {
             try
@@ -261,11 +299,12 @@ internal sealed class StartButton : Window
                 _lostLogged = _lost > 0;
                 var r = found;
                 if ((r == null) != (_button == null)) Diag.Write(r is { } f ? $"Start button: found {f.Left},{f.Top}-{f.Right},{f.Bottom}" : $"Start button: not found ({_lookupError}) — hidden");
-                _button = r;
-                Place();
+                if (_lost > 0) Place(); // положение не узнали — стоим, где стояли (плавный сдвиг, если был, доедет сам)
+                else Retarget(r);
                 // Цвет подложки: не во время нажатия и не при открытом «Пуске»
-                if (r is { } rr && (n++ % 10 == 0 || _plateBrush.Color.A == 0) && _press == 0 && !_startOpen)
+                if (r is { } rr && (Environment.TickCount64 - _sampledAt >= 1000 || _plateBrush.Color.A == 0) && _press == 0 && !_startOpen && !_hiding)
                 {
+                    _sampledAt = Environment.TickCount64;
                     var c = await Task.Run(() => SampleColor(rr));
                     if (c is { } col && !ct.IsCancellationRequested)
                     {
@@ -275,8 +314,63 @@ internal sealed class StartButton : Window
                 }
             }
             catch (Exception ex) { App.Log("Start button: " + ex.Message); }
-            try { await Task.Delay(100, ct); } catch (OperationCanceledException) { break; }
+            int delay = PollMs;
+            try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { break; }
         }
+    }
+
+    /// <summary>Windows сообщила, где настоящая кнопка. Сдвиг вбок — растворяемся до конца сдвига.</summary>
+    void Retarget(Native.RECT? r)
+    {
+        long now = Environment.TickCount64;
+        if (_hiding)
+        {
+            // Во время сдвига только запоминаем, куда встать (Windows может отдать место в несколько приёмов)
+            if (r is { } m && m.Top == _hideFrom.Top && m.Bottom == _hideFrom.Bottom)
+            {
+                if (Math.Abs(m.Left - _hideFrom.Left) > Math.Abs(_pending.Left - _hideFrom.Left)) _pending = m;
+                return;
+            }
+            _hiding = false; // кнопка пропала, сменилась панель — показываемся как обычно
+        }
+        else if (r is { } k && _button is { } shownAt && now - _shownAt < IgnoreAfterShowMs
+            && k.Top == shownAt.Top && k.Bottom == shownAt.Bottom
+            && k.Left >= Math.Min(_hideFrom.Left, shownAt.Left) && k.Left <= Math.Max(_hideFrom.Left, shownAt.Left))
+        {
+            return; // значки ещё доезжают, а мы уже на конечном месте — не дёргаемся
+        }
+        else if (r is { } n && _button is { } b && _shown && Native.WindowsBuild >= 22000
+            && n.Top == b.Top && n.Bottom == b.Bottom && n.Left != b.Left && Math.Abs(n.Left - b.Left) <= b.Width * 2)
+        {
+            _hiding = true;
+            _hideFrom = b;
+            _pending = n;
+            _hideMs = n.Left < b.Left ? HideOpenMs : HideCloseMs;
+            _hideStart = now;
+            Diag.Write($"Start button: shift {b.Left} → {n.Left}, hiding until the icons stop");
+            return;
+        }
+        if (r is { } same && _button is { } cur && SameRect(same, cur)) { Place(); return; }
+        _button = r;
+        Place();
+    }
+
+    /// <summary>Каждый кадр: плавное растворение на время сдвига и появление на новом месте.</summary>
+    void StepHide()
+    {
+        long now = Environment.TickCount64;
+        double dt = _lastAnimAt == 0 ? 16 : Math.Clamp(now - _lastAnimAt, 0, 50);
+        _lastAnimAt = now;
+        if (_hiding && _vis <= 0 && now - _hideStart >= _hideMs)
+        {
+            _hiding = false;
+            _button = _pending;
+            _shownAt = now;
+            Place();
+            Diag.Write($"Start button: shown again at {_pending.Left}");
+        }
+        _vis = _hiding ? Math.Max(0, _vis - dt / FadeOutMs) : Math.Min(1, _vis + dt / FadeInMs);
+        if (_root != null && Math.Abs(_root.Opacity - _vis) > 0.001) _root.Opacity = _vis;
     }
 
     /// <summary>Прямоугольник настоящей кнопки «Пуск», физ. пиксели. Вызывается из фонового потока.</summary>
@@ -359,6 +453,12 @@ internal sealed class StartButton : Window
     {
         base.OnMouseLeave(e);
         if (!IsMouseCaptured) _pressed = false;
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        _pressed = false; // окно спрятали посреди нажатия — кнопка не должна «залипнуть» нажатой
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
