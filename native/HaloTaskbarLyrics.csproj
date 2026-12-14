@@ -38,7 +38,6 @@
     <Compile Include="../src/Settings.cs;../src/Diagnostics.cs;../src/LrcParser.cs;../src/LocalLyrics.cs;../src/TrackNormalizer.cs;../src/LyricsService.cs;../src/MediaWatcher.cs;../src/CoverService.cs;../src/Updater.cs;../src/MenuWindow.cs;../src/Native.cs;../src/NativeTip.cs" />
     <Compile Include="../src/Surfaces/*.cs;../src/Taskbar/*.cs" Exclude="../src/Taskbar/TaskbarTracking.cs;../src/Taskbar/SungGlow.cs" />
     <EmbeddedResource Include="../src/Taskbar/StartMasks.br" LogicalName="StartMasks.br" />
-    <Content Include="Assets/GoogleSans/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="SkiaSharp" Version="4.151.1" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.151.1" />
     <PackageReference Include="HarfBuzzSharp" Version="14.4.0" />

@@ -5,7 +5,7 @@ using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
 
 namespace TaskbarLyrics;
 
-internal sealed partial class NativeTip(nint owner, string? fontPath = null, string? family = null) : IDisposable
+internal sealed partial class NativeTip(nint owner) : IDisposable
 {
     private const uint AddTool = 0x400 + 50, UpdateText = 0x400 + 57;
     private const uint TrackActivate = 0x400 + 17, TrackPosition = 0x400 + 18, SetMaxWidth = 0x400 + 24;
@@ -28,18 +28,7 @@ internal sealed partial class NativeTip(nint owner, string? fontPath = null, str
     [DllImport("uxtheme", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetWindowTheme(nint hwnd, string theme, string? names);
 
-    const uint PrivateFont = 0x10 | 0x20; // FR_PRIVATE | FR_NOT_ENUM
-    [DllImport("gdi32", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    static extern int AddFontResourceExW(string path, uint flags, nint reserved);
-    [DllImport("gdi32", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    static extern bool RemoveFontResourceExW(string path, uint flags, nint reserved);
-    [DllImport("gdi32", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    static extern nint CreateFontW(int height, int width, int escapement, int orientation, int weight,
-        uint italic, uint underline, uint strikeout, uint charset, uint precision, uint clip,
-        uint quality, uint pitch, string face);
-
-    nint window, buffer, font;
-    bool privateFontLoaded;
+    nint window, buffer;
     uint dpi;
     bool lightTheme, pendingReveal;
     string? displayed;
@@ -99,15 +88,6 @@ internal sealed partial class NativeTip(nint owner, string? fontPath = null, str
                 center, bottom, 0, 0, 0, 0, GetModuleHandleW(null), 0);
             if (window == 0) return false;
             SetWindowTheme(window, lightTheme ? "Explorer" : "DarkMode_Explorer", null);
-            // Only flyout button tips opt in. Keep the system font for the
-            // taskbar tooltip and if the bundled face is unavailable.
-            if (fontPath != null && family != null && AddFontResourceExW(fontPath, PrivateFont, 0) > 0)
-            {
-                privateFontLoaded = true;
-                font = CreateFontW(-(int)Math.Round(12d * dpi / 96), 0, 0, 0, 400,
-                    0, 0, 0, 1, 0, 0, 5, 0, family);
-                if (font != 0) SendMessageW(window, 0x30, (nuint)font, 0); // WM_SETFONT
-            }
             SendMessageW(window, SetMaxWidth, 0, Math.Min(maxX - minX - 20, (int)(720 * dpi / 96)));
         }
 
@@ -153,10 +133,6 @@ internal sealed partial class NativeTip(nint owner, string? fontPath = null, str
     {
         if (window != 0) DestroyWindow(window);
         window = 0;
-        if (font != 0) DeleteObject(font);
-        font = 0;
-        if (privateFontLoaded) RemoveFontResourceExW(fontPath!, PrivateFont, 0);
-        privateFontLoaded = false;
         Marshal.FreeHGlobal(buffer);
         buffer = 0;
         displayed = null;

@@ -306,8 +306,7 @@ internal sealed partial class NativeLyricsFlyout
             _ => Repeat switch { RepeatMode.List => "repeatAll", RepeatMode.Track => "repeatOne", _ => "repeatOff" }
         };
         var (x, y) = FramePosition;
-        // GDI uses the Windows family name. Skia may report "Google Sans Text".
-        tip ??= new(Handle, RegularPath, "Google Sans");
+        tip ??= new(Handle);
         tip.Show(L.S(name), x + (int)(b.X * Scale * fit), y + (int)((playerY + b.Y - 21) * Scale * fit),
             monitor.Work.Left, monitor.Work.Right);
         tip.Advance();

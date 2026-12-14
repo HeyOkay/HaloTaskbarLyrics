@@ -25,8 +25,6 @@ foreach ($name in 'HaloTaskbarLyrics.exe','libSkiaSharp.dll','libHarfBuzzSharp.d
     'chrome/manifest.json','chrome/page.js','chrome/content.js','chrome/background.js','chrome/popup.html','chrome/popup.js',
     'Microsoft.WindowsAppRuntime.dll','Microsoft.WindowsAppRuntime.Insights.Resource.dll',
     'HaloTaskbarLyrics.pri','HaloTaskbarLyrics.Settings.pri','HaloTaskbarLyrics.Settings/App.xbf',
-    'Assets/GoogleSans/GoogleSans-400.ttf','Assets/GoogleSans/GoogleSans-700.ttf',
-    'Assets/GoogleSans/OFL.txt','Assets/GoogleSans/TRADEMARKS.md',
     'Assets/app.ico','Assets/HeaderLogo.png','Assets/Fonts/Onest-Bold.ttf','Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png') {
     if (!(Test-Path -LiteralPath (Join-Path $Destination $name))) { throw "Missing $name" }
 }
