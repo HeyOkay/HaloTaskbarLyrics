@@ -16,11 +16,12 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
     readonly SmoothInk smoothInk = new();
     readonly SmoothOutline outline = new();
     readonly SKPaint ink = new() { IsAntialias = true };
-    readonly SKTypeface textFace = SKTypeface.FromFamilyName(
-        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe UI Variable Text" : "Segoe UI");
-    readonly SKTypeface titleFace = SKTypeface.FromFamilyName(
-        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe UI Variable Text" : "Segoe UI",
-        SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+    static readonly string FontDirectory = Path.Combine(AppContext.BaseDirectory, "Assets", "GoogleSans");
+    static readonly string RegularPath = Path.Combine(FontDirectory, "GoogleSans-400.ttf");
+    readonly SKTypeface textFace = SKTypeface.FromFile(RegularPath)
+        ?? SKTypeface.FromFamilyName("Segoe UI");
+    readonly SKTypeface titleFace = SKTypeface.FromFile(Path.Combine(FontDirectory, "GoogleSans-700.ttf"))
+        ?? SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
     readonly SKTypeface icons = SKTypeface.FromFamilyName(
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe Fluent Icons" : "Segoe MDL2 Assets");
     NativeSurfaceDismiss? dismissal;

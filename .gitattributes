@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Preserve the pinned upstream license and font metadata byte for byte.
+native/Assets/GoogleSans/* -text

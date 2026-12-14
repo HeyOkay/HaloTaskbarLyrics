@@ -14,6 +14,10 @@ The original [GPL license](licenses/HaloBattery-GPL-3.0.txt) and
 
 * The native widget and flyout use Win32, WASAPI and the HaloBattery surface and taskbar code.
 * WinUI settings use Onest, Outfit and Lucide. Their licenses are included under Assets.
+* The player flyout uses Google Sans Regular and Bold from the
+  [HaloBattery UI subsets](https://github.com/HeyOkay/HaloBattery/tree/773f808ff72f32552c2c9fa7e14c672caeacbe8f/assets/day-flyout-fonts).
+  Copyright 2025 The Google Sans Project Authors. The SIL Open Font License 1.1,
+  trademark notice and source metadata are included in Assets/GoogleSans.
 * The .NET 10 runtime, Windows App SDK, WinUI, WebView2, SkiaSharp 4.151.1 and HarfBuzzSharp 14.4.0 retain their own licenses and notices under [licenses](licenses).
 * The WPF reference and tests are separate from the native package. The legacy host uses [NAudio.Wasapi 2.2.1](https://github.com/naudio/NAudio) under MIT.
 
