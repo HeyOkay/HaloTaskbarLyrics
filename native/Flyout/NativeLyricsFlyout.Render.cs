@@ -32,8 +32,8 @@ internal sealed partial class NativeLyricsFlyout
         float x = -part.Width / 2;
         float duration = host.Prefs.LetterFx ? .56f : .42f;
         float glow = current && host.Prefs.Glow
-            ? MathF.Sin(Unit((age - duration - .2) / .5) * MathF.PI / 2) * (1 - row.Fade) * opacity : 0;
-        if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, progress, glow);
+            ? (float)LyricGlow.FadeIn(age) * (1 - row.Fade) * opacity : 0;
+        if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, glow);
         var color = host.Prefs.AccentSung ? sung : foreground;
         using var fillShader = fade > 0 && fade < 1 && host.Prefs.AccentSung
             ? SKShader.CreateLinearGradient(new(x + (1.35f * fade - .35f) * part.Width, 0),

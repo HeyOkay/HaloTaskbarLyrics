@@ -23,6 +23,7 @@ internal sealed partial class NativeLyricsFlyout
     SKTypeface lyricsFace = null!;
     (string? Name, bool Bold) font;
     float leading, baseline, lyricAlpha, listY = float.NaN, followY, thumb, thumbY, thumbH, fill;
+    float fresh;
     float? wheelTarget;
     bool thumbHover;
     int playingLine = -1;
@@ -137,7 +138,9 @@ internal sealed partial class NativeLyricsFlyout
         if (index >= 0)
         {
             fill = seekLine >= 0 ? 0 : (float)host.LineFill(index, pos);
-            rows[index].Fade = seekLine >= 0 ? 0 : Smooth(Unit(((pos - host.LineEndAt(index)).TotalSeconds - 1.5) / 3));
+            double afterEnd = (pos - host.LineEndAt(index)).TotalSeconds;
+            fresh = seekLine >= 0 ? 0 : LyricGlow.Freshness(afterEnd);
+            rows[index].Fade = seekLine >= 0 ? 0 : Smooth(Unit((afterEnd - 1.5) / 3));
         }
 
         // Hold the absolute scroll target when the player advances underneath it.

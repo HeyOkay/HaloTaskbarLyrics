@@ -11,19 +11,21 @@ internal partial class GlowRaster : IDisposable
     internal int first, last;
     internal readonly float[] source, near, far;
     readonly float[] row, kernel;
+    readonly int channels;
     internal readonly SKBitmap tile;
     static readonly float[] noise = MakeNoise();
 
-    internal GlowRaster(int maskWidth, int maskHeight, int padding)
+    internal GlowRaster(int maskWidth, int maskHeight, int padding, int channels = 1)
     {
+        this.channels = channels;
         pad = padding;
         width = maskWidth + 2 * pad;
         height = maskHeight + 2 * pad;
         tile = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        source = new float[maskWidth * maskHeight];
-        near = new float[width * height];
-        far = new float[width * height];
-        row = new float[width];
+        source = new float[maskWidth * maskHeight * channels];
+        near = new float[width * height * channels];
+        far = new float[width * height * channels];
+        row = new float[width * channels];
         kernel = new float[pad + 1];
     }
 
@@ -70,15 +72,18 @@ internal partial class GlowRaster : IDisposable
         }
         for (int i = 0; i <= radius; i++) kernel[i] /= sum;
         Array.Clear(output);
-        int stride = width - 2 * pad;
+        // Offsets and widths are in pixels until the interleaved SIMD pass.
+        // Controls use coverage only, lyrics carry premultiplied BGRA.
+        int stride = (width - 2 * pad) * channels;
+        int start = (pad - radius) * channels;
+        int span = (count + 2 * radius) * channels;
         for (int y = first; y <= last; y++)
         {
-            Array.Clear(row);
+            Array.Clear(row, start, span);
             for (int k = -radius; k <= radius; k++)
-                Add(source, y * stride, row, pad + k, count, kernel[Math.Abs(k)]);
+                Add(source, y * stride, row, (pad + k) * channels, count * channels, kernel[Math.Abs(k)]);
             for (int k = -radius; k <= radius; k++)
-                Add(row, pad - radius, output, (pad + y + k) * width + pad - radius,
-                    count + 2 * radius, kernel[Math.Abs(k)]);
+                Add(row, start, output, (pad + y + k) * width * channels + start, span, kernel[Math.Abs(k)]);
         }
         return radius;
     }

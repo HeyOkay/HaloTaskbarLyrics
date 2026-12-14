@@ -8,7 +8,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
     {
         internal readonly string Text = text;
         internal readonly double Entered = entered;
-        internal double Fill, Left, Duration;
+        internal double Fill, Left, Duration, Fresh;
         internal bool Slow;
         internal LyricMask? Mask;
         internal float Width, Scale;
@@ -89,6 +89,9 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
         if (current == null) return;
         current.Fill = host.LineFill(i, pos);
         TimeSpan end = host.LineEndAt(i);
+        // Let the last few letters settle back to the normal wash when
+        // the fill stops, including long instrumental gaps and seeks.
+        current.Fresh = LyricGlow.Freshness((pos - end).TotalSeconds);
         if ((pos - end).TotalSeconds < 3) return;
         var next = (nextSung ?? end + TimeSpan.FromSeconds(6)) - lead;
         double pause = (next - end).TotalSeconds;
@@ -156,11 +159,11 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
             {
                 if (age >= .42 && prefs.Glow && line.Fill > 0)
                 {
-                    double fade = Math.Sin(Math.Min(1, (age - .42) * 2) * Math.PI / 2);
+                    double fade = LyricGlow.FadeIn(age);
                     if (exit) fade *= Math.Max(0, 1 - progress / (line.Slow ? .7 : .5));
                     double phase = host.Snapshot?.Playing == true ? seconds : Math.Floor(seconds * 30) / 30;
                     mask.DrawGlow(canvas, x, y, scale, palette, line.Fill, phase, glow,
-                        SungGlow.Opacity * fade * alpha);
+                        SungGlow.Opacity * fade * alpha, line.Fresh);
                 }
                 else if (!prefs.Glow && age >= .42 && !exit)
                 {

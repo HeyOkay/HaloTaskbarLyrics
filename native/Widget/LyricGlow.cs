@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using SkiaSharp;
 
 namespace TaskbarLyrics;
@@ -8,15 +9,13 @@ namespace TaskbarLyrics;
 internal sealed partial class LyricGlow : GlowRaster
 {
     readonly float[] coverage;
-    readonly Vector3[] colors;
     readonly float[] fadeX;
     static readonly SKSamplingOptions Linear = new(SKFilterMode.Linear);
 
     internal unsafe LyricGlow(SKBitmap mask, float scale)
-        : base(mask.Width, mask.Height, (int)Math.Ceiling(3.5 * SungGlow.FarRadius(1) * scale / 3))
+        : base(mask.Width, mask.Height, (int)Math.Ceiling(3.5 * SungGlow.FarRadius(1) * scale / 3), 4)
     {
-        coverage = new float[source.Length];
-        colors = new Vector3[width];
+        coverage = new float[mask.Width * mask.Height];
         fadeX = new float[width];
         first = mask.Height;
         last = -1;
@@ -32,14 +31,36 @@ internal sealed partial class LyricGlow : GlowRaster
         }
     }
 
+    internal static float Freshness(double secondsAfterEnd) => 1 - Feather((float)secondsAfterEnd, .45f);
+    internal static float Trail(float fontPixels) => 4 * fontPixels;
+    internal static double FadeIn(double age) => Math.Sin(Math.Clamp((age - .42) * 2, 0, 1) * Math.PI / 2);
+
     internal unsafe void Draw(SKCanvas canvas, float x, float centerY, float scale,
-        int inset, float textWidth, SungGlow palette, double fill, double time, double level, double opacity)
+        int inset, float textWidth, SungGlow palette, double fill, double time, double level, double opacity,
+        float fresh = 0, float trail = 0, float lineWidth = 0, float partStart = 0)
     {
-        if (first > last || textWidth <= 0) return;
+        if (first > last || textWidth <= 0 || fill <= 0 || opacity <= 0) return;
         float left = x - inset - pad, top = centerY - height / 2f;
         int stride = width - 2 * pad;
-        float edge = (float)Math.Clamp(1.06 * fill - .06, 0, 1);
-        int count = Math.Min(stride, inset + (int)Math.Ceiling((edge + .06f) * textWidth));
+        // The tint travels along the entire lyric. Use local coordinates
+        // only for the soft cutoff that matches the visible text shader.
+        bool wrapped = lineWidth > textWidth;
+        double progress = wrapped ? (fill * lineWidth - partStart) / textWidth : fill;
+        if (progress <= 0) return;
+        float past = (float)Math.Max(0, progress - 1) * textWidth;
+        float edge = (float)Math.Clamp(1.06 * progress - .06, 0, 1);
+        float hueEdge = wrapped ? (float)Math.Clamp(1.06 * fill - .06, 0, 1) : edge;
+        float end = Math.Min(1, edge + .06f);
+        int count = edge >= 1 ? stride : Math.Min(stride, inset + (int)Math.Ceiling(end * textWidth));
+        // WPF's brush places all eight moving stops within the sung span.
+        // The last stop keeps its hue as the leading edge goes transparent.
+        Span<Vector4> stops = stackalloc Vector4[SungGlow.Stops];
+        for (int k = 0; k < stops.Length; k++)
+        {
+            var c = palette.Tint((double)hueEdge * k / (stops.Length - 1), time, level, false);
+            stops[k] = new(c.B / 255f, c.G / 255f, c.R / 255f, c.A);
+        }
+        var input = MemoryMarshal.Cast<float, Vector4>(source.AsSpan());
         var m = canvas.TotalMatrix;
         var clip = canvas.DeviceClipBounds;
         // Feather against the actual window, not the glyph atlas. A line
@@ -47,20 +68,38 @@ internal sealed partial class LyricGlow : GlowRaster
         float span = 8 * scale;
         for (int i = 0; i < width; i++)
         {
-            float u = (i + .5f - pad - inset) / textWidth;
-            var tint = palette.Tint(Math.Clamp(u, 0, edge), time, level, false);
             float px = (left + i + .5f) * m.ScaleX + m.TransX;
             fadeX[i] = Feather(Math.Min(px - clip.Left, clip.Right - px) - .5f, span);
-            colors[i] = new Vector3(tint.B, tint.G, tint.R) / 255f;
             int col = i - pad;
             if ((uint)col >= count) continue;
-            float a = tint.A * (float)opacity * Math.Clamp(1 - (u - edge) / .06f, 0, 1);
+            float u = Math.Clamp((col + .5f - inset) / textWidth, 0, 1);
+            float position = wrapped ? (partStart + u * textWidth) / lineWidth : u;
+            float t = hueEdge > 0 ? Math.Min(position / hueEdge, 1) * (stops.Length - 1) : 0;
+            int k = Math.Min((int)t, stops.Length - 2);
+            var tint = Vector4.Lerp(stops[k], stops[k + 1], t - k);
+            float tail = u <= edge ? 1 : Math.Max(0, (end - u) / (end - edge));
+            float a = tint.W * (float)opacity * tail;
+            // Colour the glyphs before either Gaussian pass. At a gap or
+            // beyond the fill boundary only nearby lit strokes can contribute.
+            var rgb = new Vector3(tint.X, tint.Y, tint.Z);
+            if (fresh > 0 && trail > 0)
+            {
+                // Continue the trail across a wrap, including the distance
+                // already sung on subsequent parts of this lyric.
+                float focus = fresh * (1 - Feather(past + (edge - u) * textWidth, trail));
+                float high = Math.Max(rgb.X, Math.Max(rgb.Y, rgb.Z));
+                rgb = Vector3.Max(Vector3.Zero, rgb + (rgb - new Vector3(high)) * (.65f * focus));
+                a = Math.Min(255, a * (1 + 1.55f * focus));
+            }
+            var premul = new Vector4(rgb, 1) * a;
             for (int j = first * stride + col; j <= last * stride + col; j += stride)
-                source[j] = coverage[j] * a;
+                input[j] = coverage[j] * premul;
         }
         Blur(near, (float)SungGlow.NearRadius(level) * scale / 3, count);
         int reach = Blur(far, (float)SungGlow.FarRadius(level) * scale / 3, count);
 
+        var close = MemoryMarshal.Cast<float, Vector4>(near);
+        var outer = MemoryMarshal.Cast<float, Vector4>(far);
         uint* pixels = (uint*)tile.GetPixels();
         new Span<uint>(pixels, width * height).Clear();
         for (int j = first + pad - reach; j <= last + pad + reach; j++)
@@ -72,9 +111,10 @@ internal sealed partial class LyricGlow : GlowRaster
             for (int i = pad - reach; i < pad + count + reach; i++)
             {
                 int p = offset + i;
-                float a = (near[p] + far[p] * (1 - near[p] / 255f)) * fy * fadeX[i];
-                if (a <= 0) continue;
-                pixels[p] = Pack(colors[i] * a, a, i, j);
+                var src = close[p];
+                var bgra = (src + outer[p] * (1 - src.W / 255f)) * (fy * fadeX[i]);
+                if (bgra.W <= 0) continue;
+                pixels[p] = Pack(new(bgra.X, bgra.Y, bgra.Z), bgra.W, i, j);
             }
         }
         tile.NotifyPixelsChanged();

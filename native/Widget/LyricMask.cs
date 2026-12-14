@@ -132,10 +132,11 @@ internal sealed partial class LyricMask : IDisposable
     }
 
     internal void DrawGlow(SKCanvas canvas, float x, float y, float scale, SungGlow palette,
-        double fill, double time, double level, double opacity)
+        double fill, double time, double level, double opacity, double fresh = 0)
     {
         glow ??= new LyricGlow(_mask, scale);
-        glow.Draw(canvas, x, y, scale, _pad, Width, palette, fill, time, level, opacity);
+        glow.Draw(canvas, x, y, scale, _pad, Width, palette, fill, time, level, opacity,
+            (float)fresh, LyricGlow.Trail(_size));
     }
 
     internal void Draw(SKCanvas canvas, float x, float centerY, SKPaint paint)

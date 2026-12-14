@@ -6,6 +6,7 @@ internal static class CoverageChecks
     internal static void Run()
     {
         ControlGlowChecks.Run();
+        CheckMovingHue();
         using var paint=new SKPaint { IsAntialias=true,Color=SKColors.White,StrokeWidth=1.25f };
         using var outline=new SmoothOutline();
         using var ink=new SmoothInk();
@@ -89,6 +90,60 @@ internal static class CoverageChecks
         Console.WriteLine("OK native ring area, grayscale type, cached glyphs, lyric masks and glow falloff at 100–300% DPI");
     }
 
+    static void CheckMovingHue()
+    {
+        // Isolate one lit column. Its colour must travel with the light
+        // through a gap, even beyond the moving brush's transparent stop.
+        var palette = new SungGlow
+        {
+            Accent = System.Windows.Media.Colors.Red,
+            Secondary = System.Windows.Media.Colors.Blue
+        };
+        const int width = 80, stroke = 36;
+        using var mask = SmoothInk.Alpha(width, 24);
+        mask.Erase(SKColors.Transparent);
+        using (var c = new SKCanvas(mask))
+        using (var white = new SKPaint { Color = SKColors.White })
+            c.DrawRect(stroke, 0, 1, mask.Height, white);
+        using var glow = new LyricGlow(mask, 1);
+        using var bitmap = new SKBitmap(128, 64, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bitmap);
+        var brush = SungGlow.NewBrush();
+        foreach (double time in new[] { 0, .8, 1.6, 2.4 })
+        foreach (double fill in new[] { .46, .55, .81, 1 })
+        {
+            palette.Paint(brush, fill, time, 1);
+            var stops = brush.GradientStops;
+            double u = (stroke + .5) / width;
+            int k = 1;
+            while (stops[k].Offset < u) k++;
+            var lo = stops[k - 1];
+            var hi = stops[k];
+            double t = (u - lo.Offset) / (hi.Offset - lo.Offset);
+            double expected = (lo.Color.R + t * (hi.Color.R - lo.Color.R)) / 255;
+            canvas.Clear(SKColors.Transparent);
+            glow.Draw(canvas, 24, 32, 1, 0, width, palette, fill, time, 1, .5);
+            canvas.Flush();
+            var bytes = bitmap.Bytes;
+            foreach (int side in new[] { -1, 1 })
+            {
+                int alpha = 0, red = 0;
+                for (int y = 18; y < 46; y++)
+                for (int dx = 4; dx <= 9; dx++)
+                {
+                    int p = y * bitmap.RowBytes + (24 + stroke + side * dx) * 4;
+                    if (bytes[p] > bytes[p + 3] || bytes[p + 2] > bytes[p + 3])
+                        throw new Exception("Invalid premultiplied halo");
+                    alpha += bytes[p + 3];
+                    red += bytes[p + 2];
+                }
+                if (alpha == 0 || Math.Abs((double)red / alpha - expected) > .04)
+                    throw new Exception($"Moving halo at {fill}/{time}/{side}: {red}/{alpha}, expected {expected}");
+            }
+        }
+        Console.WriteLine("OK moving WPF lyric gradient carried through both sides of the blurred stroke");
+    }
+
     static void CheckLyricGlow(float scale, SKTypeface face)
     {
         int w = (int)(256 * scale), h = (int)(48 * scale);
@@ -133,5 +188,51 @@ internal static class CoverageChecks
             int dots = result.Skip(y * w + w / 4).Take(w / 2).Count(p => p.Alpha == 1);
             return dots > w / 16 && dots < w / 3;
         })) throw new Exception($"No sub-byte coverage at {scale}");
+        SKColor[] Front(float fresh)
+        {
+            canvas.Clear(SKColors.Transparent);
+            glow.Draw(canvas, 0, h / 2, scale, 0, w, palette, .7, 1, 1, .5, fresh, 60 * scale);
+            canvas.Flush();
+            return bitmap.Pixels;
+        }
+        var settled = Front(0);
+        var fresh = Front(1);
+        int edge = (int)(.682 * w);
+        long baseLight = 0, lit = 0;
+        for (int i = 0; i < fresh.Length; i++)
+        {
+            int x = i % w;
+            if (x < edge - 90 * scale && fresh[i] != settled[i])
+                throw new Exception($"Fresh glow changed earlier letters at {scale}");
+            if (x > edge + 46 * scale && fresh[i].Alpha != 0)
+                throw new Exception($"Light leaked ahead of the fill at {scale}");
+            if (x > edge - 16 * scale && x <= edge)
+            {
+                baseLight += settled[i].Alpha;
+                lit += fresh[i].Alpha;
+            }
+        }
+        if (lit < 2 * baseLight || baseLight == 0 || !settled.AsSpan().SequenceEqual(Front(0)))
+            throw new Exception($"Fresh glow strength or decay at {scale}");
+
+        // A two-part lyric has one moving highlight. After the wrap the
+        // first part releases its last letters while the next part lights up.
+        SKColor[] Wrapped(double fill, int part, float boost)
+        {
+            canvas.Clear(SKColors.Transparent);
+            glow.Draw(canvas, 0, h / 2, scale, 0, w, palette, fill, 1, 1, .5,
+                boost, LyricGlow.Trail(21 * scale), 2 * w, part * w);
+            canvas.Flush();
+            return bitmap.Pixels;
+        }
+        int Extra(double fill, int part) => Wrapped(fill, part, 1).Sum(p => p.Alpha)
+            - Wrapped(fill, part, 0).Sum(p => p.Alpha);
+        int atWrap = Extra(.5, 0), justPast = Extra(.56, 0);
+        if (atWrap <= justPast || justPast <= 0 || Extra(.7, 0) != 0 || Extra(.7, 1) <= 0 ||
+            Wrapped(.5, 1, 1).Any(p => p.Alpha != 0))
+            throw new Exception($"Glow restarted or hung at a wrap at {scale}");
+        if (LyricGlow.Freshness(-1) != 1 || LyricGlow.Freshness(.45) != 0 ||
+            Math.Abs(LyricGlow.Freshness(.225) - .5) > .001)
+            throw new Exception("Fresh glow did not settle with the playback clock");
     }
 }
