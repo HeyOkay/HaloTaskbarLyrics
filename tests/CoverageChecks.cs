@@ -97,30 +97,25 @@ internal static class CoverageChecks
         foreach (int count in new[] { 1, 8, 24, 60, 128 })
         {
             var wave = new LetterWave(count, rise);
-            int previousPeak = -1;
+            int previousArrival = -1;
             for (int i = 0; i < count; i++)
             {
                 var previous = wave.At(0, i);
-                int peak = -1;
+                int arrival = -1;
                 for (int ms = 1; ms <= 1200; ms++)
                 {
                     var sample = wave.At(ms / 1000d, i);
-                    if (sample.Offset < previous.Offset && peak >= 0 || sample.Reveal < previous.Reveal)
-                        throw new Exception("Repeated letter bounce or reversed reveal");
-                    if (sample.Offset > previous.Offset && peak < 0)
-                    {
-                        peak = ms;
-                        if (Math.Abs(previous.Offset + .0625f) > .001f || previous.Reveal != 1)
-                            throw new Exception("Missing letter crest");
-                    }
+                    if (sample.Offset < 0 || sample.Offset > previous.Offset || sample.Reveal < previous.Reveal)
+                        throw new Exception("Letter crossed the baseline or reversed direction");
+                    if (sample.Offset == 0 && arrival < 0) arrival = ms;
                     previous = sample;
                 }
-                if (peak <= previousPeak || wave.At(LetterWave.Window, i) != (0f, 1f, true))
+                if (arrival <= previousArrival || wave.At(LetterWave.Window, i) != (0f, 1f, true))
                     throw new Exception($"Letter wave timing at {i}/{count}");
-                previousPeak = peak;
+                previousArrival = arrival;
             }
         }
-        Console.WriteLine("OK staggered letters, single smooth overshoot, final baseline for 1–128 glyphs");
+        Console.WriteLine("OK staggered letters stop at the baseline without overshoot for 1–128 glyphs");
     }
 
     static void CheckMovingHue()

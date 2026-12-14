@@ -1,11 +1,11 @@
 namespace TaskbarLyrics;
 
 // All times in seconds. The spread covers the whole lyric, even when
-// the flyout wraps it. No spring state to carry across seeks or frame drops.
+// the flyout wraps it. Keep the karaoke colour handoff independent of motion.
 internal readonly struct LetterWave(int count, bool rise)
 {
-    const double Delay = .04, Spread = .68, Lift = .24, Return = .20;
-    internal const double Window = Delay + Spread + Lift + Return;
+    const double Delay = .04, Spread = .68, Lift = .24, ColourAt = .44;
+    internal const double Window = Delay + Spread + ColourAt;
     readonly double step = Math.Min(rise ? .054 : .048, Spread / Math.Max(1, count - 1));
 
     static float Smooth(double t)
@@ -18,11 +18,7 @@ internal readonly struct LetterWave(int count, bool rise)
     {
         double t = age - Delay - step * order;
         if (t <= 0) return (1, 0, false);
-        if (t >= Lift + Return || age >= Window) return (0, 1, true);
-        // Zero velocity both at the crest and on return to the baseline.
-        // A single overshoot of half a DIP for the normal 8 DIP lift.
-        const float crest = .0625f;
-        if (t >= Lift) return (-crest * (1 - Smooth((t - Lift) / Return)), 1, false);
-        return (1 - (1 + crest) * Smooth(t / Lift), Smooth(t / .16), false);
+        if (t >= Lift) return (0, 1, t >= ColourAt || age >= Window);
+        return (1 - Smooth(t / Lift), Smooth(t / .16), false);
     }
 }
