@@ -7,8 +7,12 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HaloBattery.Core.Presentation;
+using HaloBattery.Host.Surfaces;
 using Ellipse = System.Windows.Shapes.Ellipse;
+using RectPx = HaloBattery.Host.Surfaces.NativeSurfaceInterop.RECT;
 using RepeatMode = global::Windows.Media.MediaPlaybackAutoRepeatMode;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace TaskbarLyrics;
 
@@ -25,19 +29,119 @@ namespace TaskbarLyrics;
 public sealed class LyricsFlyout : Window
 {
     static LyricsFlyout? _open;
-    static DateTime _closedAt;
+    static LyricsFlyout? _prepared;
+    static bool _pending;
+    readonly string _language = L.Lang;
+    readonly Color _sourceAccent = Theme.Accent;
+    DispatcherTimer? _expiry;
+    long _requested;
+    bool _warm;
+    double _firstMs;
+    double _initialY, _firstCorrection;
+    int _initialLine, _initialLayoutCount;
+    long _entryRender;
+    double _entryGap;
+
+    // At most one hidden pair. After dismissal a second click can arrive
+    // within 100 ms. Let input and rendering preempt each setup step without
+    // adding three fixed sleeps to the cost of reconnecting the WPF trees.
+    internal static void PrepareSoon(OverlayWindow host)
+    {
+        if (_pending || _prepared != null || IsOpen || App.Exiting || host.CurrentTrack == null) return;
+        _pending = true;
+        host.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(async () =>
+        {
+            _pending = false;
+            if (!host.IsLoaded || App.Exiting || IsOpen || host.CurrentTrack == null) return;
+            LyricsFlyout? f = null;
+            try
+            {
+                using (new Diag.Timing("flyout construct")) f = _prepared = new LyricsFlyout(host);
+                f._expiry = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
+                f._expiry.Tick += (_, _) =>
+                {
+                    if (_prepared == f && host.CurrentSnapshot?.Playing != true) DiscardPrepared();
+                };
+                f._expiry.Start();
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if (_prepared != f || App.Exiting) return;
+                using (new Diag.Timing("flyout handles"))
+                {
+                    NativeSkiaSurface.PreRegisterWindowClasses();
+                    new WindowInteropHelper(f).EnsureHandle();
+                }
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if (_prepared != f || App.Exiting) return;
+                new WindowInteropHelper(f._controlsWin).EnsureHandle();
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if (_prepared != f || App.Exiting) return;
+                using (new Diag.Timing("flyout material"))
+                {
+                    f._surface = new LyricsFlyoutSurface(f.PostFrame, f._hwnd, f._ctrlHwnd) { FromWidget = true };
+                    f._surface.WarmUp(f._light);
+                }
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if (_prepared != f || App.Exiting) return;
+                using (new Diag.Timing("flyout layout"))
+                {
+                    f.MeasureControls();
+                    f.BuildRows(host.CurrentLines);
+                    f._panelGrid.Measure(new Size(PanelWidth, double.PositiveInfinity));
+                }
+                // EnsureHandle alone doesn't connect the WPF trees. Pay the
+                // first layout cost offscreen, at zero opacity and without
+                // activation, one layer per idle turn. Leave both hidden.
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if (_prepared != f || App.Exiting) return;
+                f.Show();
+                f.Hide();
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if (_prepared != f || App.Exiting) return;
+                f._controlsWin.Owner = f;
+                f._controlsWin.Show();
+                f._controlsWin.Hide();
+            }
+            catch (Exception ex)
+            {
+                if (_prepared == f) DiscardPrepared();
+                App.Log("Flyout preparation: " + ex);
+            }
+        }));
+    }
+
+    internal static void DiscardPrepared()
+    {
+        var old = _prepared;
+        _prepared = null;
+        old?._expiry?.Stop();
+        old?.Close();
+    }
 
     public static bool IsOpen => _open != null;
-    /// <summary>Панель закрылась только что: тот же клик по кольцу, которым её закрыли, не должен открыть её снова.</summary>
-    public static bool JustClosed => DateTime.Now - _closedAt < TimeSpan.FromMilliseconds(400);
     public static void CloseOpen() => _open?.CloseFlyout();
 
     public static void Open(OverlayWindow host)
     {
+        host.WakeForMotion();
+        using var timing = new Diag.Timing("flyout open");
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
         CloseOpen();
-        var f = new LyricsFlyout(host);
+        if (_prepared is { } cached && (cached._host != host || cached._light != Theme.IsLight ||
+            cached._sourceAccent != Theme.Accent || cached._language != L.Lang)) DiscardPrepared();
+        var f = _prepared ?? new LyricsFlyout(host);
+        // OnFrame rebuilds changed lyrics before Show. A track change does
+        // not invalidate the prepared native handles and acrylic.
+        f._warm = f._surface != null;
+        _prepared = null;
+        f._expiry?.Stop();
+        f._requested = start;
         _open = f;
-        f.ShowNearRing();
+        try { f.ShowNearRing(); }
+        catch (Exception ex)
+        {
+            App.Log("Flyout open: " + ex);
+            f.Close();
+        }
     }
 
     // Размеры, DIP
@@ -52,20 +156,24 @@ public sealed class LyricsFlyout : Window
     const double FadeEdge = 64;         // высота растворяющихся краёв сверху и снизу
     const double EdgeBlurZone = 56;     // у краёв строки размываются: чем ближе к краю, тем сильнее (как в iOS)
     const double EdgeBlurMax = 8;
-    const double ThumbWidth = 1.5;      // полоса прокрутки — как линия кольца-визуализатора
+    const double ThumbWidth = GlyphGlow.Stroke;
     const double KnobSize = 10;         // кружок на полосе перемотки
 
     // Анимации — как у строки на панели задач (OverlayWindow)
     static readonly TimeSpan InDuration = TimeSpan.FromMilliseconds(420);
     static readonly TimeSpan OutDuration = TimeSpan.FromMilliseconds(300);
-    const double BlurMax = 12;
+    // В списке следующая строка уже видна. Не гасим её перед волной букв.
+    const double EntryBlur = 6;
+    const double TrailingBlur = 10;
+    static readonly TimeSpan BlurSweepDelay = TimeSpan.FromMilliseconds(200);
+    const double EntryLetterOpacity = 0.65;
+    const double EntryRowOpacity = 0.78;
     // Пропетая строка выцветает: через SungFadeDelay после конца заливки цвет акцента медленно
     // (за SungFadeSec) переходит в обычный цвет текста, свечение так же медленно гаснет
     const double SungFadeDelay = 1.5;
     const double SungFadeSec = 3;
 
     readonly OverlayWindow _host;
-    readonly bool _win11 = Native.WindowsBuild >= 22000;
     readonly bool _light = Theme.IsLight;
     readonly Color _fg, _dimFg, _accent, _hover, _sung;
     IntPtr _hwnd;
@@ -73,13 +181,20 @@ public sealed class LyricsFlyout : Window
     // Всё, что под текстом (обложка, название, полоса, кнопки), — в отдельном прозрачном окне поверх панели.
     // Оно никогда не двигается и не меняет размер, поэтому не дрожит, пока панель растёт или сжимается
     Window _controlsWin = null!;
-    Grid _controlsRoot = null!;
+    Border _controlsRoot = null!;
     Border _spacer = null!;             // место под нижние элементы в самой панели (там только фон)
     IntPtr _ctrlHwnd;
-    int _panelBottomPx = int.MinValue;
-    bool _sized;                        // окно поставлено на место — дальше высоту меняем сами, каждый кадр
-    int _leftPx, _widthPx, _topPx, _heightPx; // окно в физических пикселях
-    int? _bottomPx;                     // панель задач внизу: низ окна стоит на месте, окно растёт вверх
+    readonly Grid _lyricsLayer = new() { Opacity = 0 };
+    readonly Grid _controlsLayer = new() { Opacity = 0 };
+    LyricsFlyoutSurface? _surface;
+    NativeSurfaceDismiss? _dismissal;
+    FlyoutAnchor _anchor;
+    RectPx _frame;
+    int _controlsHeight;
+    int _topInset, _resizeFrames;
+    bool _layoutDirty = true;
+    long _checkMonitorAt;
+    double _fitScale = 1;
     bool _settled;                      // первый кадр: всё сразу на своих местах, без анимации
     double _boxH = Box;                 // текущая высота блока с текстом (плавно идёт к нужной)
     double _boxTarget = Box;            // к какой высоте блок шёл в прошлом кадре
@@ -102,16 +217,21 @@ public sealed class LyricsFlyout : Window
         public List<LineFill>? Lines { get; set; }
     }
     /// <summary>Строчка перенесённой строки: её заливка, свечение и доля всей ширины (Start, Width — от 0 до 1).</summary>
-    sealed record LineFill(LinearGradientBrush Fill, LinearGradientBrush Glow, double Start, double Width);
+    sealed record LineFill(LinearGradientBrush Fill, LinearGradientBrush Glow, double Start, double Width, double WidthDip);
 
     readonly List<LineRow> _rows = new();
     double[] _tops = Array.Empty<double>();
+    bool _rowSizesDirty;
+    double _measuredBox = double.NaN;
+    int _frameCount, _wheelCount;
+    double _frameTotalMs, _frameMaxMs;
     List<LyricLine>? _builtFor;
     bool _built;
     int _current = int.MinValue;
     int _seekLine = -1;                 // строка, по которой кликнули (пока плеер не подтвердил перемотку)
     DateTime _seekLineUntil;
     LineRow? _currentRow;
+    Grid? _blurLayer;
     double _listY = double.NaN;
     double _scroll;                     // сдвиг прокрутки колесом, DIP (плюс — к началу песни)
     double _lastBaseY = double.NaN;     // положение списка без прокрутки в прошлом кадре
@@ -134,7 +254,7 @@ public sealed class LyricsFlyout : Window
     readonly TranslateTransform _listMove = new();
     Border _thumb = null!;
     readonly TranslateTransform _thumbMove = new();
-    DropShadowEffect _thumbGlow = null!;
+    readonly FlyoutAccent _controlLight;
     TextBlock _status = null!;
     Grid _box = null!;
     string? _coverHere;                 // обложка, которая сейчас стоит в панели (её отпечаток)
@@ -153,7 +273,7 @@ public sealed class LyricsFlyout : Window
     const double CoverMorphSec = 0.42;
 
     // Трек
-    string? _trackKey;
+    TrackInfo? _displayedTrack;
     int _coverRequest;
     Border _cover = null!;
     TextBlock _title = null!, _artist = null!;
@@ -164,9 +284,8 @@ public sealed class LyricsFlyout : Window
     Border _progressFill = null!, _progressAhead = null!;
     readonly TranslateTransform _aheadMove = new();
     Ellipse _knob = null!;
-    DropShadowEffect _progressGlow = null!;
     readonly TranslateTransform _knobMove = new();
-    string _elapsedText = "", _totalText = "";
+    long _elapsedSecond = -1, _totalSecond = -1;
     bool _seeking;                      // кнопку мыши держат на полосе
     double _seekFrac;                   // куда перематываем (доля трека)
     double? _heldFrac;                  // перемотали — до ответа плеера показываем новую позицию
@@ -176,10 +295,7 @@ public sealed class LyricsFlyout : Window
     Border _shuffleBtn = null!, _prevBtn = null!, _playBtn = null!, _nextBtn = null!, _repeatBtn = null!;
     TextBlock _shuffleGlyph = null!, _repeatGlyph = null!, _playGlyph = null!;
     Border _shuffleDot = null!, _repeatDot = null!;
-    Ellipse _playRing = null!;
-    readonly TranslateTransform _buttonsMove = new(); // точная подгонка ряда кнопок под центр кольца (целые пиксели)
     readonly ScaleTransform _playScale = new(1, 1);
-    DropShadowEffect _playGlow = null!;
     bool _playHover;
     bool _thumbHover;                   // курсор на полосе прокрутки
     bool _progressHover;                // курсор на полосе перемотки
@@ -211,8 +327,9 @@ public sealed class LyricsFlyout : Window
         Topmost = true;
         Width = PanelWidth;
         SizeToContent = SizeToContent.Height;
-        // Windows 11: обычное окно + системный акрил, скруглённые углы и тень. Windows 10: прозрачное окно + размытие.
-        AllowsTransparency = !_win11;
+        // The native Halo surface supplies the complete window chrome.
+        AllowsTransparency = true;
+        ShowActivated = false;
         Background = Brushes.Transparent;
         UseLayoutRounding = true;
         FontFamily = (FontFamily)Application.Current.Resources["UiFont"];
@@ -225,6 +342,7 @@ public sealed class LyricsFlyout : Window
         _fg = _light ? Color.FromRgb(0x1A, 0x1A, 0x1A) : Color.FromRgb(0xF2, 0xF2, 0xF4);
         _dimFg = _light ? Color.FromArgb(0x99, 0x1A, 0x1A, 0x1A) : Color.FromRgb(0xA9, 0xA9, 0xB0);
         _accent = _light ? Theme.Accent : Mix(Theme.Accent, Colors.White, 0.45);
+        _controlLight = new FlyoutAccent(_accent, OverlayWindow.ShiftHue(_accent, 45), _light);
         _hover = _light ? Color.FromArgb(0x12, 0, 0, 0) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF);
         // Пропетые буквы — чуть светлее акцента, чем остальные элементы: на акриле панели они иначе тускловаты
         _sung = _light ? Theme.Accent : Mix(Theme.Accent, Colors.White, 0.58);
@@ -236,6 +354,7 @@ public sealed class LyricsFlyout : Window
         Content = BuildContent();
 
         // Слой с нижними элементами: прозрачное окно поверх панели, не забирает фокус (панель остаётся активной)
+        _controlsLayer.Children.Add(_controlsRoot);
         _controlsWin = new Window
         {
             Title = "HaloTaskbarLyrics",
@@ -254,7 +373,7 @@ public sealed class LyricsFlyout : Window
             Foreground = Foreground,
             Left = -32000,
             Top = -32000,
-            Content = _controlsRoot,
+            Content = _controlsLayer,
         };
         TextOptions.SetTextFormattingMode(_controlsWin, TextFormattingMode.Ideal);
         _controlsWin.SourceInitialized += (_, _) =>
@@ -265,22 +384,11 @@ public sealed class LyricsFlyout : Window
 
         SourceInitialized += (_, _) =>
         {
-            var h = new WindowInteropHelper(this).Handle;
-            _hwnd = h;
-            HwndSource.FromHwnd(h)?.AddHook(WndProc);
-            if (_win11)
-            {
-                if (HwndSource.FromHwnd(h) is { CompositionTarget: { } ct }) ct.BackgroundColor = Colors.Transparent;
-                Native.ApplyWin11Backdrop(h, dark: !_light, Tint);
-            }
+            _hwnd = new WindowInteropHelper(this).Handle;
+            HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         };
-        // Windows 10: размытие обрезается по скруглённому прямоугольнику — пересчитываем при смене размера
-        SizeChanged += (_, _) =>
-        {
-            if (_win11 || _hwnd == IntPtr.Zero) return;
-            double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-            Native.EnableBlur(_hwnd, Tint, (int)Math.Round(12 * scale));
-        };
+        DpiChanged += (_, _) => _layoutDirty = true;
+        _controlsWin.DpiChanged += (_, _) => _layoutDirty = true;
 
         // Закрываемся по клику мимо: когда не активна ни сама панель, ни её слой с кнопками
         // (клик по кнопке может сделать активным слой — это не «мимо»)
@@ -293,6 +401,7 @@ public sealed class LyricsFlyout : Window
 
         KeyEventHandler keys = (_, e) =>
         {
+            if (_closing) return;
             if (e.Key == Key.Escape) { CloseFlyout(); e.Handled = true; }
             else if (e.Key == Key.Space) { PlayPause(); e.Handled = true; }
         };
@@ -302,22 +411,50 @@ public sealed class LyricsFlyout : Window
         {
             _closing = true;
             CompositionTarget.Rendering -= OnFrame;
+            EndBlurSweep();
             _toastTimer?.Stop();
+            _dismissal?.Dispose();
+            if (_surface is { } shell)
+            {
+                _surface = null;
+                shell.Hidden -= Close;
+                shell.FramePresented -= SyncLayers;
+                shell.Dispose();
+            }
             try { _controlsWin.Close(); } catch { }
-            if (_open == this) _open = null;
-            _closedAt = DateTime.Now;
+            _expiry?.Stop();
+            if (_open == this)
+            {
+                _open = null;
+                PrepareSoon(_host);
+            }
+            if (Diag.Enabled && _frameCount > 0)
+                Diag.Write($"Flyout content: warm={_warm} firstNonzero={_firstMs:F2}ms frames={_frameCount} wheel={_wheelCount} rows={_rows.Count} resized={_resizeFrames} mean={_frameTotalMs/_frameCount:F2}ms peak={_frameMaxMs:F2}ms");
+            if (Diag.Enabled && _frameCount > 0)
+                Diag.Write($"Flyout entry: line={_initialLine} arranged={_initialLayoutCount} y={_initialY:F1} correction={_firstCorrection:F1}dip renderGap={_entryGap:F1}ms");
         };
-
-        CompositionTarget.Rendering += OnFrame;
     }
-
-    Color Tint => _light ? Color.FromArgb(0xC8, 0xF3, 0xF3, 0xF3) : Color.FromArgb(0xC8, 0x22, 0x22, 0x26);
 
     void CloseFlyout()
     {
         if (_closing) return;
         _closing = true;
-        _closedAt = DateTime.Now;
+        CompositionTarget.Rendering -= OnFrame;
+        _host.WakeForMotion();
+        _dismissal?.Dispose();
+        _controlsLayer.IsHitTestVisible = _lyricsLayer.IsHitTestVisible = false;
+        if (_progressBar.IsMouseCaptured) _progressBar.ReleaseMouseCapture();
+        if (_surface is { IsVisible: true } shell && !App.Exiting)
+        {
+            if (Diag.Enabled && shell.BackdropHandle != 0)
+            {
+                var glass = NativeSurfaceInterop.Bounds(shell.BackdropHandle);
+                var controls = NativeSurfaceInterop.Bounds(_ctrlHwnd);
+                Diag.Write($"Flyout glass={glass.Width}x{glass.Height} controls={controls.Width}x{controls.Height} bottomDelta={glass.Bottom-controls.Bottom}px");
+            }
+            try { shell.Hide(); return; }
+            catch (Exception ex) { App.Log("Flyout hide: " + ex); }
+        }
         Close();
     }
 
@@ -341,18 +478,20 @@ public sealed class LyricsFlyout : Window
         controls.Children.Add(BuildTrackRow());
         controls.Children.Add(BuildProgress());
         controls.Children.Add(BuildButtons());
-        _controlsRoot = new Grid { Width = PanelWidth, Background = Paint(Color.FromArgb(0x01, 0, 0, 0)) };
-        _controlsRoot.Children.Add(controls);
-
-        // Рамка панели (Windows 10; в Windows 11 рамку, углы и тень рисует сама система).
-        // Почти прозрачная заливка — чтобы клики по пустым местам панели не проходили насквозь
-        var frame = new Border { Background = Paint(Color.FromArgb(0x01, 0, 0, 0)) };
-        if (!_win11)
+        _controlsRoot = new Border
         {
-            frame.CornerRadius = new CornerRadius(12);
-            frame.BorderThickness = new Thickness(1);
-            frame.SetResourceReference(Border.BorderBrushProperty, "MenuBorder");
-        }
+            Width = PanelWidth,
+            Background = Paint(Color.FromArgb(0x01, 0, 0, 0)),
+            CornerRadius = new CornerRadius(0, 0, 8, 8),
+            Child = controls,
+        };
+
+        // Почти прозрачная заливка — чтобы клики по пустым местам панели не проходили насквозь
+        var frame = new Border
+        {
+            Background = Paint(Color.FromArgb(0x01, 0, 0, 0)),
+            CornerRadius = new CornerRadius(8),
+        };
 
         _panelGrid = new Grid
         {
@@ -364,27 +503,10 @@ public sealed class LyricsFlyout : Window
         _panelGrid.Children.Add(frame);
         _panelGrid.Children.Add(stack);
         _panelGrid.Children.Add(_coverOverlay);
-        _panelGrid.Children.Add(BuildToast());
-
-        // Лёгкое появление: панель чуть поднимается и проявляется
-        var move = new TranslateTransform(0, 8);
-        _panelGrid.RenderTransform = move;
-        _panelGrid.Opacity = 0;
-        var moveControls = new TranslateTransform(0, 8);
-        _controlsRoot.RenderTransform = moveControls;
-        _controlsRoot.Opacity = 0;
-        Loaded += (_, _) =>
-        {
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            foreach (var el in new UIElement[] { _panelGrid, _controlsRoot })
-                el.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-            foreach (var t in new[] { move, moveControls })
-                t.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-        };
-
-        var root = new Grid();
-        root.Children.Add(_panelGrid);
-        return root;
+        _lyricsLayer.Children.Add(_panelGrid);
+        // A hidden notification must not set the minimum card height.
+        _lyricsLayer.Children.Add(BuildToast());
+        return _lyricsLayer;
     }
 
     FrameworkElement BuildLyricsBox()
@@ -423,9 +545,7 @@ public sealed class LyricsFlyout : Window
             IsHitTestVisible = false,
         };
 
-        // Полоса прокрутки — как линия кольца-визуализатора: та же толщина 1,5, цвет акцента, то же свечение,
-        // так же дышит под музыку. Видна, только пока крутят колесо
-        _thumbGlow = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 5, Opacity = 0.8, Color = _accent, RenderingBias = RenderingBias.Performance };
+        // Полоса прокрутки видна только во время прокрутки.
         _thumb = new Border
         {
             Width = ThumbWidth,
@@ -434,7 +554,7 @@ public sealed class LyricsFlyout : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 0, 2, 0),
-            Effect = _thumbGlow,
+            Effect = _controlLight.Line,
             Opacity = 0,
             IsHitTestVisible = false,
             RenderTransform = _thumbMove,
@@ -469,12 +589,12 @@ public sealed class LyricsFlyout : Window
         texts.Children.Add(_title);
         texts.Children.Add(_artist);
 
-        // Значок «Поделиться» тусклее остальных, при наведении — обычной яркости
+        // Второстепенное действие получает акцент при наведении.
         var shareGlyph = Glyph(GlyphShare, 16);
         shareGlyph.Foreground = Paint(_dimFg);
         var share = MakeButton(shareGlyph, Share, L.S("share"));
-        share.MouseEnter += (_, _) => shareGlyph.Foreground = Paint(_fg);
-        share.MouseLeave += (_, _) => shareGlyph.Foreground = Paint(_dimFg);
+        share.MouseEnter += (_, _) => { shareGlyph.Foreground = Paint(_accent); shareGlyph.Effect = _controlLight.Icon; };
+        share.MouseLeave += (_, _) => { shareGlyph.Foreground = Paint(_dimFg); shareGlyph.Effect = null; };
         share.VerticalAlignment = VerticalAlignment.Center;
 
         Grid.SetColumn(texts, 1);
@@ -505,7 +625,7 @@ public sealed class LyricsFlyout : Window
             TextAlignment = TextAlignment.Center, Margin = new Thickness(-6, 0, -12, 0),
         };
 
-        // Полоса перемотки — как полоса прокрутки и линия кольца: толщина 1,5, цвет акцента, свечение, дышит под музыку
+        // Свечение лежит под заполненной частью шкалы, не меняя область перемотки.
         Border Bar(Color c) => new()
         {
             Height = ThumbWidth,
@@ -518,8 +638,7 @@ public sealed class LyricsFlyout : Window
         track.HorizontalAlignment = HorizontalAlignment.Stretch;
         _progressFill = Bar(_accent);
         _progressFill.Width = 0;
-        _progressGlow = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 5, Opacity = 0.8, Color = _accent, RenderingBias = RenderingBias.Performance };
-        _progressFill.Effect = _progressGlow;
+        _progressFill.Effect = _controlLight.Line;
         // Отрезок, который перематываем, — тусклым акцентом
         _progressAhead = Bar(Color.FromArgb(0x66, _accent.R, _accent.G, _accent.B));
         _progressAhead.Width = 0;
@@ -536,12 +655,13 @@ public sealed class LyricsFlyout : Window
             Opacity = 0,
             IsHitTestVisible = false,
             RenderTransform = _knobMove,
-            Effect = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 6, Opacity = 0.6, Color = _accent, RenderingBias = RenderingBias.Performance },
+            Effect = _controlLight.Line,
         };
 
         // Полоса выше, чем видно (16 DIP), — чтобы по ней было легко попасть мышью
         _progressBar = new Grid { Height = 16, Background = Brushes.Transparent, Margin = new Thickness(6, 0, 6, 0) };
         _progressBar.Children.Add(track);
+        _progressBar.Children.Add(_controlLight.Progress);
         _progressBar.Children.Add(_progressAhead);
         _progressBar.Children.Add(_progressFill);
         _progressBar.Children.Add(_knob);
@@ -586,34 +706,22 @@ public sealed class LyricsFlyout : Window
 
     FrameworkElement BuildButtons()
     {
-        // Пять мест одинаковой ширины по краям: play всегда ровно по центру панели (под кольцом),
-        // даже если плеер не умеет shuffle/repeat (их место тогда просто пустое)
-        var row = new Grid { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0), RenderTransform = _buttonsMove };
+        // The panel can be clamped to either screen edge. Keep Play centered
+        // within the panel, reserving both outer slots even if unused.
+        var row = new Grid { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
         foreach (var w in new[] { 38.0, 38.0, 52.0, 38.0, 38.0 })
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
 
         (_shuffleBtn, _shuffleGlyph, _shuffleDot) = MakeToggle(GlyphShuffle, ToggleShuffle, L.S("shuffle"));
-        _prevBtn = MakeButton(Glyph(GlyphPrev, 16), () => Command(m => m.PreviousAsync()), L.S("previous"));
-        _nextBtn = MakeButton(Glyph(GlyphNext, 16), () => Command(m => m.NextAsync()), L.S("next"));
+        _prevBtn = MakeButton(TransportGlyph(GlyphPrev, 16), () => Command(m => m.PreviousAsync()), L.S("previous"));
+        _nextBtn = MakeButton(TransportGlyph(GlyphNext, 16), () => Command(m => m.NextAsync()), L.S("next"));
         (_repeatBtn, _repeatGlyph, _repeatDot) = MakeToggle(GlyphRepeatAll, CycleRepeat, L.S("repeatOff"));
 
-        // Play/pause — кольцо, как визуализатор на панели задач: цвет акцента, лёгкое свечение, дышит под музыку
-        _playGlow = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 5, Opacity = 0.8, Color = _accent, RenderingBias = RenderingBias.Performance };
-        _playRing = new Ellipse
-        {
-            Width = 32,
-            Height = 32,
-            StrokeThickness = 1.5,
-            Stroke = Paint(_accent),
-            Effect = _playGlow,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = _playScale,
-            IsHitTestVisible = false,
-        };
-        _playGlyph = Glyph(GlyphPlay, 13);
-        _playGlyph.Foreground = Paint(_accent);
+        _controlLight.Ring.RenderTransformOrigin = new Point(0.5, 0.5);
+        _controlLight.Ring.RenderTransform = _playScale;
+        _playGlyph = TransportGlyph(GlyphPlay, 13);
         var content = new Grid();
-        content.Children.Add(_playRing);
+        content.Children.Add(_controlLight.Ring);
         content.Children.Add(_playGlyph);
         _playBtn = new Border
         {
@@ -671,6 +779,14 @@ public sealed class LyricsFlyout : Window
         VerticalAlignment = VerticalAlignment.Center,
         Foreground = Paint(_fg),
     };
+
+    TextBlock TransportGlyph(string glyph, double size)
+    {
+        var icon = Glyph(glyph, size);
+        icon.Foreground = Paint(_accent);
+        icon.Effect = _controlLight.Icon;
+        return icon;
+    }
 
     /// <summary>Кнопка 32×32 с подсветкой при наведении.</summary>
     Border MakeButton(UIElement child, Action action, string tooltip)
@@ -733,6 +849,7 @@ public sealed class LyricsFlyout : Window
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 0, 3),
             Background = Paint(_accent),
+            Effect = _controlLight.Icon,
             Opacity = 0,
         };
         var grid = new Grid();
@@ -758,6 +875,13 @@ public sealed class LyricsFlyout : Window
     void OnFrame(object? sender, EventArgs e)
     {
         if (_closing) return;
+        long start = Diag.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        if (start != 0 && _surface is { IsEntering: true })
+        {
+            if (_entryRender != 0)
+                _entryGap = Math.Max(_entryGap, Stopwatch.GetElapsedTime(_entryRender, start).TotalMilliseconds);
+            _entryRender = start;
+        }
         var now = DateTime.Now;
         double dt = _lastFrame == default ? 1 / 60.0 : Math.Clamp((now - _lastFrame).TotalSeconds, 0, 0.1);
         _lastFrame = now;
@@ -783,8 +907,15 @@ public sealed class LyricsFlyout : Window
             UpdateProgress(snap, dt, now);
             UpdateButtons(snap);
             AnimatePlayRing();
-            FitWindowHeight();
+            if (_settled) FitWindowHeight();
             _settled = true;
+            if (start != 0)
+            {
+                double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                _frameCount++;
+                _frameTotalMs += elapsed;
+                _frameMaxMs = Math.Max(_frameMaxMs, elapsed);
+            }
         }
         catch (Exception ex)
         {
@@ -807,11 +938,13 @@ public sealed class LyricsFlyout : Window
 
     void BuildRows(List<LyricLine>? lines)
     {
+        EndBlurSweep();
         DetachGlow();
         _built = true;
         _builtFor = lines;
         _list.Children.Clear();
         _rows.Clear();
+        _rowSizesDirty = true;
         _current = int.MinValue;
         _currentRow = null;
         _seekLine = -1;
@@ -850,13 +983,14 @@ public sealed class LyricsFlyout : Window
             int index = _rows.Count;
             row.Background = Brushes.Transparent;
             row.Cursor = Cursors.Hand;
+            row.SizeChanged += (_, e) => { if (e.HeightChanged) _rowSizesDirty = true; };
             row.MouseLeftButtonUp += (_, e) => { SeekToLine(index); e.Handled = true; };
             _list.Children.Add(row);
-            _rows.Add(new LineRow(row, grid, tb, scale));
+            var lyric = new LineRow(row, grid, tb, scale);
+            tb.SizeChanged += (_, e) => { if (e.WidthChanged) SyncGradientWidths(lyric); };
+            _rows.Add(lyric);
         }
     }
-
-    double RowHeight(int i) => _rows[i].Row.ActualHeight > 0 ? _rows[i].Row.ActualHeight : LineHeight;
 
     static double Approach(double from, double to, double k) => Math.Abs(to - from) < 0.002 ? to : from + (to - from) * k;
 
@@ -918,9 +1052,17 @@ public sealed class LyricsFlyout : Window
         int n = _rows.Count;
 
         // Где какая строка по высоте (длинные строки выше обычных)
-        if (_tops.Length != n + 1) _tops = new double[n + 1];
-        for (int i = 0; i < n; i++) _tops[i + 1] = _tops[i] + RowHeight(i);
-        double Center(int i) => _tops[i] + RowHeight(i) / 2;
+        if (_rowSizesDirty)
+        {
+            // Before the first visible frame a StackPanel inside a Canvas
+            // may only have been measured. Derive the anchor from actual
+            // wrapped row heights, never a stack of 46 DIP placeholders.
+            LyricViewport.Arrange(_list, Box);
+            if (_tops.Length != n + 1) _tops = new double[n + 1];
+            for (int i = 0; i < n; i++) _tops[i + 1] = _tops[i] + LyricViewport.Height(_rows[i].Row);
+            _rowSizesDirty = false;
+        }
+        double Center(int i) => (_tops[i] + _tops[i + 1]) / 2;
 
         // Прокрутили колесом — через несколько секунд тишины возвращаемся к текущей строке
         double returnSec = Math.Clamp(_host.Prefs.FlyoutReturnSec, 0.5, 30);
@@ -940,11 +1082,14 @@ public sealed class LyricsFlyout : Window
         _lastBaseY = baseY;
         _scroll = Math.Clamp(_scroll, minY - baseY, -baseY);
         double target = baseY + _scroll;
+        if (Diag.Enabled && _settled && idx == _initialLine && _wheelCount == 0 &&
+            _surface is { IsEntering: true } && !double.IsNaN(_initialY))
+            _firstCorrection = Math.Max(_firstCorrection, Math.Abs(target - _initialY));
         if (double.IsNaN(_listY)) _listY = target;
         // Плавный сдвиг (≈0,5 с до места); при прокрутке колесом — быстрее
         _listY += (target - _listY) * (1 - Math.Exp(-dt / (scrolling ? 0.06 : 0.12)));
         if (Math.Abs(target - _listY) < 0.05) _listY = target;
-        _listMove.Y = _listY;
+        if (_listMove.Y != _listY) _listMove.Y = _listY;
 
         // Верхний край растворяется, только когда текст уехал вверх (в начале трека — чёткий)
         double topFade = Math.Clamp(-_listY / FadeEdge, 0, 1);
@@ -953,8 +1098,11 @@ public sealed class LyricsFlyout : Window
 
         // Чем дальше строка от центра, тем она тусклее; прошедшие — ещё чуть тусклее
         double view = Center(focus) - _scroll;
-        double k = 1 - Math.Exp(-dt / 0.12);
-        for (int i = 0; i < n; i++)
+        double k = _settled ? 1 - Math.Exp(-dt / 0.12) : 1;
+        // A viewport of overscan on either side keeps fades continuous during
+        // wheel scroll and seeks, without touching every WPF row each frame.
+        var (first, end) = LyricViewport.Range(_tops, -_listY, Box);
+        for (int i = first; i < end; i++)
         {
             var r = _rows[i];
             double d = Math.Abs(Center(i) - view) / LineHeight;
@@ -967,7 +1115,7 @@ public sealed class LyricsFlyout : Window
             }
 
             // Размытие у краёв: чем ближе строка к верхнему или нижнему краю, тем сильнее
-            double h = RowHeight(i);
+            double h = _tops[i + 1] - _tops[i];
             double c = _listY + _tops[i] + h / 2;
             // Линейно: на границе зоны — 0, у самого края — максимум. Верхний край — только когда текст
             // уже прокрутился (topFade), иначе первая строка в начале трека была бы размыта
@@ -1031,11 +1179,9 @@ public sealed class LyricsFlyout : Window
         double pp = (view - Center(0)) / span;
         if (double.IsNaN(_thumb.Height) || Math.Abs(_thumb.Height - thumbH) > 0.5) _thumb.Height = thumbH;
         _thumbMove.Y = 6 + Math.Clamp(pp, 0, 1) * (Box - 12 - thumbH);
-        double level = _host.MusicLevel;
-        double to = scrolling ? Math.Min(1, 0.45 + 0.40 * level + (_thumbHover ? 0.25 : 0)) : 0; // как у кольца на панели задач
+        double to = scrolling ? _controlLight.InkOpacity(_thumbHover) : 0;
         if (_coverE > 0) to = 0;
         _thumb.Opacity += (to - _thumb.Opacity) * (1 - Math.Exp(-dt / 0.1));
-        _thumbGlow.BlurRadius = 4 + 6 * level + (_thumbHover ? 3 : 0);
         double tw = _thumbHover ? 2.5 : ThumbWidth; // при наведении чуть толще
         if (_thumb.Width != tw) { _thumb.Width = tw; _thumb.CornerRadius = new CornerRadius(tw / 2); }
     }
@@ -1064,7 +1210,7 @@ public sealed class LyricsFlyout : Window
     }
 
     /// <summary>
-    /// Строка становится текущей — как новая строка на панели задач: буквы всплывают по одной под углом,
+    /// Как на панели задач, буквы текущей строки всплывают по одной,
     /// строка размыта и проясняется, потом проявляется свечение пропетого.
     /// </summary>
     void MakeCurrent(LineRow r, bool animate = true)
@@ -1093,38 +1239,87 @@ public sealed class LyricsFlyout : Window
             return;
         }
 
+        // Сохраняем более высокую непрозрачность при быстрой перемотке.
+        r.Row.Opacity = r.Opacity = Math.Max(r.Opacity, EntryRowOpacity);
         bool letters = _host.Prefs.LetterFx;
-        var blur = new BlurEffect
-        {
-            Radius = letters ? _host.LetterBlurNow : BlurMax,
-            KernelType = KernelType.Gaussian,
-            RenderingBias = RenderingBias.Performance,
-        };
-        tb.Effect = blur;
+        tb.Effect = null;
         if (letters)
         {
-            try { _host.AnimateLetters(tb, dim); }
+            try { _host.AnimateLetters(tb, dim, EntryLetterOpacity); }
             catch (Exception ex) { App.Log("Letters: " + ex.Message); tb.TextEffects = null; }
         }
         else tb.TextEffects = null;
         SplitFill(r, sung, dim);
 
-        var clear = letters
-            ? new DoubleAnimation(0, OverlayWindow.LetterBlurDuration) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut } }
-            : new DoubleAnimation(0, InDuration) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-        clear.Completed += (_, _) =>
-        {
-            if (tb.Effect != blur) return; // строка уже сменилась
-            tb.Effect = null;
-            if (_currentRow == r) ShowGlow();
-        };
-        blur.BeginAnimation(BlurEffect.RadiusProperty, clear);
+        BeginBlurSweep(r, letters ? OverlayWindow.LetterBlurDuration : InDuration);
         AnimateScale(r, 1, InDuration, new CubicEase { EasingMode = EasingMode.EaseOut });
+    }
+
+    // Временные слои только для текущей строки. Общие кисти и эффекты букв
+    // сохраняют одинаковые переносы, движение и заливку на всех слоях.
+    void BeginBlurSweep(LineRow row, TimeSpan duration)
+    {
+        var text = row.Text;
+        var layer = _blurLayer = new Grid { IsHitTestVisible = false };
+        void AddBlur(double radius, Color left, Color right)
+        {
+            var blur = new BlurEffect
+            {
+                Radius = radius, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance
+            };
+            layer.Children.Add(new TextBlock
+            {
+                Text = text.Text, FontFamily = text.FontFamily, FontWeight = text.FontWeight,
+                FontSize = text.FontSize, MaxWidth = text.MaxWidth, TextWrapping = text.TextWrapping,
+                TextAlignment = text.TextAlignment, HorizontalAlignment = text.HorizontalAlignment,
+                VerticalAlignment = text.VerticalAlignment, Foreground = text.Foreground,
+                TextEffects = text.TextEffects, Effect = blur,
+                OpacityMask = new LinearGradientBrush(left, right, new Point(0.25, 0.5), new Point(1, 0.5))
+            });
+            blur.BeginAnimation(BlurEffect.RadiusProperty, new DoubleAnimation(radius, 0, duration)
+            {
+                BeginTime = BlurSweepDelay, EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut }
+            });
+        }
+        // Первая четверть сохраняет прежнюю резкость, дальше размытие нарастает.
+        AddBlur(EntryBlur, Colors.Black, Colors.Transparent);
+        AddBlur(TrailingBlur, Colors.Transparent, Colors.Black);
+        // Маски дополняют друг друга. Для позиции x от 0 до 1 переход
+        // начинается в x * BlurSweepDelay и длится одинаковое время по всей ширине.
+        double span = duration.TotalMilliseconds / BlurSweepDelay.TotalMilliseconds;
+        var travel = new TranslateTransform();
+        LinearGradientBrush Mask(Color left, Color right) => new(left, right,
+            new Point(-span, 0.5), new Point(0, 0.5)) { RelativeTransform = travel };
+        text.OpacityMask = Mask(Colors.Black, Colors.Transparent);
+        layer.OpacityMask = Mask(Colors.Transparent, Colors.Black);
+        row.Grid.Children.Add(layer);
+        var sweep = new DoubleAnimation(0, 1 + span, duration + BlurSweepDelay);
+        sweep.Completed += (_, _) =>
+        {
+            if (_blurLayer != layer) return;
+            EndBlurSweep();
+            if (!_closing && _currentRow == row) ShowGlow();
+        };
+        travel.BeginAnimation(TranslateTransform.XProperty, sweep);
+    }
+
+    void EndBlurSweep()
+    {
+        if (_blurLayer is not { } layer) return;
+        _blurLayer = null;
+        if (layer.OpacityMask?.RelativeTransform is TranslateTransform travel)
+            travel.BeginAnimation(TranslateTransform.XProperty, null);
+        if (_currentRow is { } row)
+        {
+            row.Text.OpacityMask = null;
+            row.Grid.Children.Remove(layer);
+        }
     }
 
     /// <summary>Строка перестала быть текущей: свечение гаснет, строка становится обычной и чуть меньше.</summary>
     void MakeNormal(LineRow r)
     {
+        EndBlurSweep();
         HideGlow();
         // Строка уже прошла: пропетое не гаснет сразу, а медленно выцветает слева направо —
         // продолжая с того места, до которого успело выцвести, пока строка была текущей
@@ -1229,11 +1424,12 @@ public sealed class LyricsFlyout : Window
     /// <summary>
     /// Строка перенесена на несколько строчек — у каждой строчки своя заливка, и они закрашиваются
     /// по очереди: вторая начинает, когда закрасится первая. Ширина строчки — её доля во времени строки.
-    /// Заливка задаётся «эффектами текста» на диапазон букв строчки (кисть растягивается по этой строчке).
+    /// Кисть привязана к ширине всей визуальной строки, даже когда WPF делит её на фрагменты.
     /// </summary>
     void SplitFill(LineRow r, Color sung, Color dim)
     {
         var tb = r.Text;
+        SyncGradientWidths(r);
         List<(int Start, int Length, double Width)> parts;
         try { parts = VisualLines(tb); }
         catch (Exception ex) { App.Log("Wrap: " + ex.Message); return; }
@@ -1257,17 +1453,36 @@ public sealed class LyricsFlyout : Window
             effects.Insert(k++, new TextEffect { PositionStart = start, PositionCount = length, Foreground = fill });
             farFx.Add(new TextEffect { PositionStart = start, PositionCount = length, Foreground = glow });
             nearFx.Add(new TextEffect { PositionStart = start, PositionCount = length, Foreground = glow });
-            lines.Add(new LineFill(fill, glow, cum / total, width / total));
+            lines.Add(new LineFill(fill, glow, cum / total, width / total, width));
             cum += width;
         }
         r.Fill = null;
         r.Lines = lines;
+        SyncGradientWidths(r);
         if (_glowFar.Parent != null)
         {
             _glowFar.Foreground = Brushes.Transparent;
             _glowNear.Foreground = Brushes.Transparent;
             _glowFar.TextEffects = farFx;
             _glowNear.TextEffects = nearFx;
+        }
+    }
+
+    void SyncGradientWidths(LineRow row)
+    {
+        double width = row.Text.ActualWidth;
+        if (row.Lines is { } parts)
+        {
+            foreach (var part in parts)
+            {
+                LyricGradient.SetSpan(part.Fill, width, part.WidthDip);
+                LyricGradient.SetSpan(part.Glow, width, part.WidthDip);
+            }
+        }
+        else if (row.Fill is { } fill)
+        {
+            LyricGradient.SetSpan(fill, width);
+            if (row == _currentRow) LyricGradient.SetSpan(_glowBrush, width);
         }
     }
 
@@ -1371,6 +1586,7 @@ public sealed class LyricsFlyout : Window
     {
         e.Handled = true;
         if (_rows.Count == 0 || _coverExpanded) return;
+        _wheelCount++;
         // Колесо вверх — к началу песни (текст едет вниз)
         _scroll += e.Delta > 0 ? LineHeight : -LineHeight;
         _lastScroll = DateTime.Now;
@@ -1389,17 +1605,18 @@ public sealed class LyricsFlyout : Window
 
     void UpdateTrack(TrackInfo? t)
     {
-        var key = t == null ? null : t.Key + "\u001f" + t.Album;
-        if (key == _trackKey) return;
-        _trackKey = key;
+        // The host retains one immutable track until the song changes.
+        if (ReferenceEquals(t, _displayedTrack)) return;
+        _displayedTrack = t;
         _heldFrac = null;
         _title.Text = t?.Title ?? "";
-        // Новое название и исполнитель мягко проявляются
-        foreach (var tb in new[] { _title, _artist })
-            tb.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(350))
-            {
-                EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut },
-            });
+        // Opening already fades the whole player with the surface.
+        if (_settled)
+            foreach (var tb in new[] { _title, _artist })
+                tb.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(350))
+                {
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut },
+                });
         var player = t == null ? "" : PlayerName(t.Source);
         var artist = t?.Artist ?? "";
         _artist.Text = artist.Length > 0 && player.Length > 0 ? $"{artist} · {player}" : artist + player;
@@ -1408,7 +1625,11 @@ public sealed class LyricsFlyout : Window
         SetCoverPlaceholder(toBig: !_coverExpanded);
         _coverHere = null;
         var request = ++_coverRequest;
-        if (t != null) LoadCover(request, t);
+        if (t != null)
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (!_closing && request == _coverRequest) LoadCover(request, t);
+            }));
     }
 
     /// <summary>
@@ -1435,7 +1656,8 @@ public sealed class LyricsFlyout : Window
                     own = true;
                     if (cover.Hash == ownShown) continue;
                     ownShown = cover.Hash;
-                    SetCover(cover.Bytes, cover.Hash);
+                    await SetCoverAsync(cover.Bytes, cover.Hash, request);
+                    if (request != _coverRequest || _closing) return;
 
                     // Плеер дал маленькую картинку (Chrome — 150×150): для большой обложки берём ту же
                     // из Deezer в высоком разрешении, но только если она «на глаз» такая же
@@ -1443,11 +1665,15 @@ public sealed class LyricsFlyout : Window
                     {
                         var hi = await CoverService.FindAsync(t);
                         if (request != _coverRequest || _closing) return;
-                        if (hi != null && MediaWatcher.LookOf(cover.Bytes).Look is ulong a && MediaWatcher.LookOf(hi).Look is ulong b)
+                        if (hi != null)
                         {
+                            var (low, high) = await Task.Run(() =>
+                                (MediaWatcher.LookOf(cover.Bytes).Look, MediaWatcher.LookOf(hi).Look));
+                            if (request != _coverRequest || _closing) return;
+                            if (low is not ulong a || high is not ulong b) continue;
                             int diff = MediaWatcher.Distance(a, b);
                             Diag.Write($"Cover \"{t.Title}\": Deezer version differs by {diff} of 64 — {(diff <= 12 ? "used in high resolution" : "different picture, not used")}");
-                            if (diff <= 12) SetCover(hi, "hi:" + cover.Hash);
+                            if (diff <= 12) await SetCoverAsync(hi, "hi:" + cover.Hash, request);
                         }
                     }
                     continue;
@@ -1460,7 +1686,7 @@ public sealed class LyricsFlyout : Window
                     web = true;
                     var bytes = await CoverService.FindAsync(t);
                     if (request != _coverRequest || _closing) return;
-                    if (!own && bytes != null) SetCover(bytes, "deezer");
+                    if (!own && bytes != null) await SetCoverAsync(bytes, "deezer", request);
                 }
             }
         }
@@ -1470,13 +1696,15 @@ public sealed class LyricsFlyout : Window
     }
 
     /// <summary>Ставит обложку: миниатюру (96 px) и большую (в полном разрешении картинки, до 1024 px).</summary>
-    void SetCover(byte[] bytes, string id)
+    async Task SetCoverAsync(byte[] bytes, string id, int request)
     {
-        if (MakeImage(bytes, 96) is not { } small) return;
+        // MakeImage freezes each decoded bitmap before handing it to WPF.
+        var (small, large) = await Task.Run(() => (MakeImage(bytes, 96), MakeImage(bytes, 1024)));
+        if (small == null || request != _coverRequest || _closing) return;
         _cover.Background = new ImageBrush(small) { Stretch = Stretch.UniformToFill };
         _cover.Child = null;
         _coverHere = id;
-        var big = MakeImage(bytes, 1024) ?? small;
+        var big = large ?? small;
         SetBigCover(new ImageBrush(big) { Stretch = Stretch.UniformToFill }, note: false);
     }
 
@@ -1662,16 +1890,25 @@ public sealed class LyricsFlyout : Window
 
         // Время слева: пока тащим кружок — то, куда перемотаем
         var shown = timeline ? dur * (_seeking ? _seekFrac : frac) : TimeSpan.Zero;
-        var e = timeline ? Fmt(shown) : "";
-        var t = timeline ? Fmt(dur) : "";
-        if (e != _elapsedText) _elapsed.Text = _elapsedText = e;
-        if (t != _totalText) _total.Text = _totalText = t;
+        long elapsed = timeline ? shown.Ticks / TimeSpan.TicksPerSecond : -1;
+        long total = timeline ? dur.Ticks / TimeSpan.TicksPerSecond : -1;
+        if (elapsed != _elapsedSecond)
+        {
+            _elapsedSecond = elapsed;
+            _elapsed.Text = timeline ? Fmt(shown) : "";
+        }
+        if (total != _totalSecond)
+        {
+            _totalSecond = total;
+            _total.Text = timeline ? Fmt(dur) : "";
+        }
 
         // Сыграно — акцентом; отрезок между текущим местом и местом перемотки — тусклым акцентом
         double w = _progressBar.ActualWidth;
         double lo = frac, hi = frac;
         if (_seeking) { lo = Math.Min(frac, _seekFrac); hi = Math.Max(frac, _seekFrac); }
         SetWidth(_progressFill, Math.Round(w * lo, 1));
+        SetWidth(_controlLight.Progress, _progressFill.Width);
         SetWidth(_progressAhead, Math.Round(w * (hi - lo), 1));
         _aheadMove.X = Math.Round(w * lo, 1);
 
@@ -1682,14 +1919,13 @@ public sealed class LyricsFlyout : Window
         else if (_knob.Opacity != knobTo) _knob.Opacity = knobTo;
 
         // Дышит под музыку, как кольцо на панели задач
-        double level = _host.MusicLevel;
         bool hot = _progressHover || _seeking;
-        double fillOp = Math.Min(1, 0.45 + 0.40 * level + (hot ? 0.25 : 0));
+        double fillOp = _controlLight.InkOpacity(hot);
         double lineH = hot ? 2.5 : ThumbWidth;
         foreach (var line in _progressLines)
             if (line.Height != lineH) { line.Height = lineH; line.CornerRadius = new CornerRadius(lineH / 2); }
         if (Math.Abs(_progressFill.Opacity - fillOp) > 0.005) _progressFill.Opacity = fillOp;
-        _progressGlow.BlurRadius = 4 + 6 * level + (hot ? 3 : 0);
+        _controlLight.Progress.Opacity = hot ? 1 : GlyphGlow.HaloOpacity(_host.MusicLevel, .45);
 
         var cursor = CanSeekNow() ? Cursors.Hand : null;
         if (_progressBar.Cursor != cursor) _progressBar.Cursor = cursor;
@@ -1763,10 +1999,8 @@ public sealed class LyricsFlyout : Window
     void AnimatePlayRing()
     {
         double s = _host.MusicLevel;
-        double hover = _playHover ? 0.25 : 0;
-        _playRing.Opacity = Math.Min(1, 0.6 + 0.35 * s + hover);
+        _controlLight.Update(_host.GlowTime, s, _host.GlowLevel, _host.GlowAttack, _host.Prefs.Glow, _playHover);
         _playScale.ScaleX = _playScale.ScaleY = 1 + 0.08 * s + (_playHover ? 0.04 : 0);
-        _playGlow.BlurRadius = 4 + 6 * s + (_playHover ? 3 : 0);
     }
 
     static void SetShown(UIElement b, bool shown)
@@ -1786,6 +2020,7 @@ public sealed class LyricsFlyout : Window
     {
         var color = active ? _accent : _fg;
         if (glyph.Foreground is not SolidColorBrush sb || sb.Color != color) glyph.Foreground = Paint(color);
+        if (glyph.Effect != (active ? _controlLight.Icon : null)) glyph.Effect = active ? _controlLight.Icon : null;
         double op = active ? 1 : 0;
         if (dot.Opacity != op) dot.Opacity = op;
     }
@@ -1888,94 +2123,112 @@ public sealed class LyricsFlyout : Window
 
     // ---------------- Положение ----------------
 
-    /// <summary>Над панелью задач, по центру над кольцом (не выходя за край экрана).</summary>
     void ShowNearRing()
     {
-        const double Gap = 12; // зазор между панелью задач и панелью с текстом, DIP
-        // Место под нижние элементы в панели — ровно их высота
-        _controlsRoot.Measure(new Size(PanelWidth, double.PositiveInfinity));
-        _spacer.Height = Math.Ceiling(_controlsRoot.DesiredSize.Height);
-        OnFrame(this, EventArgs.Empty); // сразу правильная высота блока (текст или надпись), без анимации при открытии
+        long mark = _requested;
+        double Stage()
+        {
+            long now = Stopwatch.GetTimestamp();
+            var elapsed = Stopwatch.GetElapsedTime(mark, now).TotalMilliseconds;
+            mark = now;
+            return elapsed;
+        }
+        // The WPF HWNDs are initially transparent. Their first native placement
+        // selects the ring's monitor before the entry animation becomes visible.
+        MeasureControls();
+        double prepare = Stage();
         Show();
-        UpdateLayout();
-        double w = ActualWidth, h = ActualHeight;
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double sx = dpi.DpiScaleX, sy = dpi.DpiScaleY;
-        var ring = _host.RingScreenCenter();
-        double x = ring.X / sx, y = ring.Y / sy;
-        var wa = SystemParameters.WorkArea;
-
-        // По центру кольца
-        double left = x - w / 2, top = y - h - Gap;
-        bool horizontal = true, bottomBar = true;
-        if (Native.GetTaskbarRect() is { } tb)
+        double lyrics = Stage();
+        if (_controlsWin.Owner != this) _controlsWin.Owner = this;
+        _controlsWin.Show();
+        double controls = Stage();
+        SizeToContent = _controlsWin.SizeToContent = SizeToContent.Manual;
+        // Resolve current fonts, wraps and transport geometry while the
+        // transparent windows are attached to a real presentation source.
+        OnFrame(this, EventArgs.Empty);
+        if (_closing) return;
+        prepare += Stage();
+        if (Diag.Enabled)
         {
-            double tl = tb.Left / sx, tt = tb.Top / sy, tr = tb.Right / sx, tbm = tb.Bottom / sy;
-            horizontal = tb.Width >= tb.Height;
-            bottomBar = horizontal && tt > wa.Top;
-            if (bottomBar) top = tt - h - Gap;                                      // панель задач внизу
-            else if (horizontal) top = tbm + Gap;                                   // панель задач вверху
-            else
-            {
-                top = y - h / 2;
-                left = tl > wa.Left ? tl - w - Gap : tr + Gap;                      // справа / слева
-            }
-            if (!bottomBar) _panelGrid.VerticalAlignment = VerticalAlignment.Top;   // растём вниз
+            _initialLine = _current;
+            _initialY = _listY;
+            _initialLayoutCount = _rows.Count(row => row.Row.RenderSize.Height > 0);
         }
-
-        Left = Math.Max(wa.Left + Gap, Math.Min(left, wa.Right - w - Gap));
-        Top = Math.Max(wa.Top + Gap, Math.Min(top, wa.Bottom - h));
-        UpdateLayout();
-
-        // Проверка по настоящим пикселям: центр окна ровно над центром кольца. Если разошлось
-        // (округления, другой масштаб) — сдвигаем, но не за край экрана
-        if (horizontal && _hwnd != IntPtr.Zero && Native.GetWindowRect(_hwnd, out var r))
+        _surface ??= new LyricsFlyoutSurface(PostFrame, _hwnd, _ctrlHwnd) { FromWidget = true };
+        _surface.FramePresented += SyncLayers;
+        _surface.Hidden += Close;
+        // Complete activation before starting the native animation timeline.
+        bool activated = Activate();
+        double activation = Stage();
+        FitWindowHeight();
+        double present = Stage();
+        if (!activated)
         {
-            double delta = ring.X - (r.Left + r.Right) / 2.0;
-            if (Math.Abs(delta) >= 1) Left = Math.Max(wa.Left + Gap, Math.Min(Left + delta / sx, wa.Right - w - Gap));
-            if (Diag.Enabled) Diag.Write($"Flyout: ring {ring.X:0}, window {r.Left}-{r.Right}, shift {delta:0.#} px, dpi {sx:0.##}");
+            // A no-activate taskbar click can leave another process foreground.
+            // In that case Deactivated won't fire on the next outside click.
+            var shell = _surface;
+            _dismissal = new NativeSurfaceDismiss(PostFrame,
+                h => h == _hwnd || h == _ctrlHwnd || shell.OwnsWindow(h),
+                shell.ContainsVisualPoint, CloseFlyout, independentMouse: true);
         }
-        // Дальше высоту окна меняем сами (FitWindowHeight) — в целых пикселях, от неподвижного края
-        SizeToContent = SizeToContent.Manual;
-        UpdateLayout();
-        if (_hwnd != IntPtr.Zero && Native.GetWindowRect(_hwnd, out var wr))
-        {
-            _leftPx = wr.Left;
-            _widthPx = wr.Width;
-            _topPx = wr.Top;
-            _heightPx = wr.Height;
-            _bottomPx = bottomBar ? wr.Bottom : null;
-            _sized = true;
-            _panelBottomPx = int.MinValue;
-
-            // Слой с нижними элементами — над низом панели
-            _controlsWin.Owner = this;
-            _controlsWin.Show();
-            PlaceControls(wr.Bottom);
-            _controlsWin.UpdateLayout();
-
-            // Кнопка play — ровно над центром кольца. Колонки с кнопками при масштабе 125%, 150% и т. п.
-            // округляются до целых пикселей, и play съезжала на 1–2 px. Меряем, где она оказалась на экране,
-            // и сдвигаем ряд кнопок на целое число пикселей (так значки остаются чёткими)
-            if (horizontal)
-            {
-                var pc = _playBtn.PointToScreen(new Point(_playBtn.ActualWidth / 2, _playBtn.ActualHeight / 2));
-                double d = Math.Round(ring.X - pc.X);
-                if (d != 0) _buttonsMove.X = d / sx;
-                if (Diag.Enabled) Diag.Write($"Flyout: play button at {pc.X:0.#}, moved {d} px");
-            }
-        }
-        Activate();
+        NativeSkiaSurface.RestackLiveSurfaces();
+        double restack = Stage();
+        CompositionTarget.Rendering += OnFrame;
+        if (Diag.Enabled)
+            Diag.Write($"Flyout stages: prepare={prepare:F1} lyrics={lyrics:F1} controls={controls:F1} activate={activation:F1} present={present:F1} restack={restack:F1}ms");
+        if (Diag.Enabled)
+            Diag.Write($"Flyout: Halo Skia hwnd={_surface.Handle}, acrylic={_surface.AcrylicEnabled}, " +
+                $"ring {_anchor.X},{_anchor.Y}, {_anchor.Edge}, dpi {_anchor.Scale:0.##}, " +
+                $"panel {_frame.Left},{_frame.Top+_topInset} {_frame.Width}x{_frame.Height-_topInset}, " +
+                $"shell={System.Diagnostics.Stopwatch.GetElapsedTime(_surface.LastShowTicks, _surface.FirstFrameTicks).TotalMilliseconds:F2}ms raster={_surface.RasterSupersampling}x");
     }
 
-    /// <summary>Ставит слой с нижними элементами так, чтобы его низ совпал с низом панели (физ. пиксели).</summary>
-    void PlaceControls(int panelBottomPx)
+    void PostFrame(Action render) => Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
     {
-        if (_ctrlHwnd == IntPtr.Zero || panelBottomPx == _panelBottomPx) return;
-        _panelBottomPx = panelBottomPx;
-        double scale = VisualTreeHelper.GetDpi(_controlsWin).DpiScaleY;
-        int h = (int)Math.Round(_spacer.Height * scale);
-        Native.SetWindowPos(_ctrlHwnd, IntPtr.Zero, _leftPx, panelBottomPx - h, _widthPx, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
+        if (_surface == null) return;
+        try { render(); }
+        catch (Exception ex)
+        {
+            App.Log("Flyout animation: " + ex);
+            Close();
+        }
+    }));
+
+    void SyncLayers()
+    {
+        if (_surface is not { IsVisible: true } shell) return;
+        if (_firstMs == 0 && shell.FrameOpacity > 0)
+            _firstMs = System.Diagnostics.Stopwatch.GetElapsedTime(_requested).TotalMilliseconds;
+        if (_lyricsLayer.Opacity != shell.FrameOpacity)
+            _lyricsLayer.Opacity = _controlsLayer.Opacity = shell.FrameOpacity;
+        var (x, y) = shell.FramePosition;
+        var frame = new RectPx(x, y, x + _frame.Width, y + _frame.Height);
+        ClipToWorkArea(_lyricsLayer, frame);
+        ClipToWorkArea(_controlsLayer, shell.ControlsBounds(frame));
+    }
+
+    void ClipToWorkArea(Grid layer, RectPx frame)
+    {
+        var clip = NativeSurfaceViewport.Clip(frame, _anchor.Work);
+        if (clip.Width == frame.Width && clip.Height == frame.Height)
+        {
+            if (layer.Clip != null) layer.Clip = null;
+            return;
+        }
+        double scale = _anchor.Scale;
+        var rect = new Rect(clip.Left / scale, clip.Top / scale, clip.Width / scale, clip.Height / scale);
+        if (layer.Clip is RectangleGeometry geometry)
+        {
+            if (geometry.Rect != rect) geometry.Rect = rect;
+        }
+        else layer.Clip = new RectangleGeometry(rect);
+    }
+
+    void MeasureControls()
+    {
+        var player = _controlsRoot.Child;
+        player.Measure(new Size(PanelWidth, double.PositiveInfinity));
+        _spacer.Height = Math.Ceiling(player.DesiredSize.Height);
     }
 
     /// <summary>
@@ -1986,7 +2239,9 @@ public sealed class LyricsFlyout : Window
     /// </summary>
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg != Native.WM_NCCALCSIZE || wParam == IntPtr.Zero || lParam == IntPtr.Zero || _bottomPx == null) return IntPtr.Zero;
+        if (msg is 0x001A or 0x007E) _layoutDirty = true; // WM_SETTINGCHANGE / WM_DISPLAYCHANGE
+        if (msg != Native.WM_NCCALCSIZE || wParam == IntPtr.Zero || lParam == IntPtr.Zero ||
+            _anchor.Edge != TrayTaskbarEdge.Bottom) return IntPtr.Zero;
         var before = System.Runtime.InteropServices.Marshal.PtrToStructure<Native.NCCALCSIZE_PARAMS>(lParam);
         var oldClient = before.R2;
         Native.DefWindowProc(hwnd, msg, wParam, lParam); // новая клиентская область — как обычно
@@ -2001,24 +2256,59 @@ public sealed class LyricsFlyout : Window
         return new IntPtr(Native.WVR_VALIDRECTS);
     }
 
-    /// <summary>
-    /// Каждый кадр: окно ровно по высоте панели. Считаем в целых физических пикселях от неподвижного края
-    /// (низа, если панель задач внизу), а панель прижата к этому краю — поэтому кнопки, обложка и полоса
-    /// не сдвигаются ни на пиксель, пока блок с текстом плавно растёт или сжимается.
-    /// </summary>
     void FitWindowHeight()
     {
-        if (!_sized || _hwnd == IntPtr.Zero) return;
-        _panelGrid.Measure(new Size(PanelWidth, double.PositiveInfinity));
-        double scale = VisualTreeHelper.GetDpi(this).DpiScaleY;
-        int hPx = (int)Math.Ceiling(_panelGrid.DesiredSize.Height * scale - 0.01);
-        if (hPx <= 0 || hPx == _heightPx) return;
-        _heightPx = hPx;
-        int topPx = _bottomPx is int bottom ? bottom - hPx : _topPx;
-        Native.SetWindowPos(_hwnd, IntPtr.Zero, _leftPx, topPx, _widthPx, hPx, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
-        // Панель задач внизу — низ панели не двигается, и слой с кнопками тоже (PlaceControls ничего не делает).
-        // Панель задач сверху/сбоку — панель растёт вниз, слой едет вместе с её низом
-        PlaceControls(topPx + hPx);
+        if (_surface == null || !_controlsWin.IsVisible || _surface.IsClosing) return;
+        var ring = _host.RingScreenCenter();
+        int x = (int)Math.Round(ring.X), y = (int)Math.Round(ring.Y);
+        bool remeasure = _layoutDirty;
+        _layoutDirty = false;
+        long now = Environment.TickCount64;
+        if (remeasure || x != _anchor.X || y != _anchor.Y || now >= _checkMonitorAt)
+        {
+            // Follow taskbar auto-hide and Explorer relayouts even if the ring
+            // itself hasn't moved and Windows sent no settings notification.
+            var next = FlyoutAnchor.At(x, y);
+            _checkMonitorAt = now + 400;
+            remeasure |= next != _anchor;
+            _anchor = next;
+        }
+        double dpi = _anchor.Scale;
+        if (remeasure)
+        {
+            MeasureControls();
+            _panelGrid.VerticalAlignment = _anchor.Edge == TrayTaskbarEdge.Bottom
+                ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+            // Keep the entire cover and player available on small/high-DPI
+            // displays. Use one scale for both layers, stable during resizing.
+            double fit = _anchor.Fit(PanelWidth, 12 + Box + _spacer.Height);
+            if (fit != _fitScale)
+            {
+                _fitScale = fit;
+                var transform = new ScaleTransform(fit, fit);
+                transform.Freeze();
+                _panelGrid.LayoutTransform = _controlsRoot.LayoutTransform = transform;
+            }
+        }
+
+        if (!remeasure && _measuredBox == _box.Height && _panelGrid.IsMeasureValid) return;
+        _measuredBox = _box.Height;
+        _panelGrid.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        int width = (int)Math.Round(PanelWidth * dpi * _fitScale);
+        int controlsHeight = (int)Math.Round(_spacer.Height * dpi * _fitScale);
+        int height = Math.Max(controlsHeight, (int)Math.Ceiling(_panelGrid.DesiredSize.Height * dpi - 0.01));
+        int fullHeight = (int)Math.Ceiling((12 + Box + _spacer.Height) * dpi * _fitScale);
+        var target = _anchor.Place(width, _anchor.Edge == TrayTaskbarEdge.Bottom ? Math.Max(fullHeight,height) : height);
+        int inset = Math.Max(0, target.Height - height);
+        if (!remeasure && target.Left == _frame.Left && target.Top == _frame.Top &&
+            target.Width == _frame.Width && target.Height == _frame.Height && controlsHeight == _controlsHeight && inset == _topInset)
+            return;
+
+        if (inset != _topInset) _resizeFrames++;
+        _topInset = inset;
+        _frame = target;
+        _controlsHeight = controlsHeight;
+        _surface.Present(_anchor, target, controlsHeight, _light, inset);
     }
 
     // ---------------- Мелочи ----------------

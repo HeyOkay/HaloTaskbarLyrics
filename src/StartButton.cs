@@ -1,502 +1,373 @@
-﻿using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Effects;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Windows.Threading;
+using HaloBattery.Host.Surfaces;
+using SkiaSharp;
+using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
 
 namespace TaskbarLyrics;
 
-/// <summary>
-/// Своя кнопка «Пуск» в стиле кольца-визуализатора: квадрат 15 DIP из четырёх клеток, обводка 1,5,
-/// акцентный цвет, свечение, «дышит» под музыку, при нажатии сжимается в залитый квадратик.
-/// Окно встроено в панель задач (дочернее Shell_TrayWnd) и лежит ровно над настоящей кнопкой «Пуск».
-/// Настоящий значок закрывает подложка цвета панели: цвет берём с экрана по краям кнопки раз в секунду.
-/// Левый клик — меню «Пуск» (как клавиша Win), правый — меню Win+X.
-/// </summary>
-internal sealed class StartButton : Window
+/// <summary>One Ring's layered child, with the original Lyrics glyph and a full-slot material mask.</summary>
+internal sealed class StartButton : IDisposable
 {
-    const double GlyphSize = 15, StrokeWidth = 1.5;
-    const double PlateMax = 32;   // подложка, закрывающая настоящий значок, DIP
+    const string ClassName = "HaloTaskbarLyrics.Start";
+    const uint LayeredToolNoActivate = 0x80000 | 0x80 | 0x08000000;
+    static readonly WndProc Procedure = WindowProcedure;
+    static StartButton? instance;
+    readonly SKPaint ink = new() { IsAntialias = true, StrokeWidth = GlyphGlow.Stroke };
+    readonly StartWash wash;
+    readonly Action wake;
+    readonly nint parent;
+    nint window, cover, pressedWindow;
+    WidgetSurface? surface;
+    WidgetTaskbar bar;
+    RECT bounds;
+    bool visible, covered, light, transparent, startOpen, wasOpen, dirty = true;
+    long sampleAt;
+    readonly NativeAnimationClock tintTimer;
+    WidgetSurface? sampler;
+    SKColor[]? bands;
+    bool reading;
+    long fastUntil, checkForegroundAt, movingUntil;
+    RECT foregroundBounds;
+    int tintReads, tintUpdates, tintVersion;
+    long burstStart;
+    SKColor accent;
+    GlyphGlow glow;
+    double press, fade;
+    int lastLevel = -1, edgeGap;
 
-    readonly System.Windows.Shapes.Path _glyph = new();
-    readonly SolidColorBrush _stroke = new(Colors.White);
-    readonly SolidColorBrush _fill = new(Colors.Transparent) { Opacity = 0 };
-    readonly SolidColorBrush _plateBrush = new(Colors.Transparent);
-    readonly Border _plate = new() { CornerRadius = new CornerRadius(4), Visibility = Visibility.Collapsed };
-    readonly ScaleTransform _scale = new(1, 1);
-    readonly DropShadowEffect _glow = new() { ShadowDepth = 0, BlurRadius = 5, Opacity = 0.8, RenderingBias = RenderingBias.Performance };
-    readonly CancellationTokenSource _stop = new();
-
-    IntPtr _hwnd;
-    bool _embedded, _shown;
-    IntPtr _host;                 // родительское окно — панель задач
-    // Копия «поверх всех»: пока активна панель задач или открыт «Пуск», Проводник десятки раз в секунду
-    // кладёт содержимое панели поверх встроенной кнопки, и мелькала старая. Копия — отдельное окно,
-    // принадлежащее панели: его Проводник перекрыть не может. Положение и цвет подложки берёт у встроенной
-    readonly bool _cover;
-    Native.RECT? _button;         // настоящая кнопка «Пуск», физ. пиксели (null — не нашли)
-    Native.RECT _placed;
-    double _fade, _press;
-    bool _pressed, _startOpen, _startWasOpen;
-
-    /// <summary>
-    /// Пара «встроенная кнопка ↔ копия поверх всех». Нажатие у них общее: копия появляется и прячется
-    /// посреди клика (панель задач стала активной или перестала), и раньше анимация сжатия обрывалась —
-    /// нажимали одну кнопку, а видно было другую, ненажатую.
-    /// </summary>
-    internal StartButton? Twin;
-    internal bool IsPressed => _pressed;
-    Native.WinEventProc? _reorder; // держим ссылку, иначе сборщик мусора удалит обработчик
-    IntPtr _reorderHook, _foregroundHook;
-    int _raises;                  // сколько раз пришлось подниматься над содержимым панели (для журнала)
-    DateTime _raiseLogged;
-    int _lost;                    // сколько проверок подряд Windows не отдала положение кнопки
-    bool _lostLogged;
-    AutomationElement? _uia;      // Windows 11: элемент StartButton в XAML панели задач
-    DateTime _uiaFound;           // когда последний раз искали элемент заново
-    string? _lookupError;         // почему не нашли (для журнала диагностики)
-    Native.RECT? _taskbarAtFound; // панель задач, на которой кнопку нашли в последний раз
-
-    // ---- Сдвиг кнопки (на панели по центру открылось или закрылось приложение) ----
-    // Значки Windows съезжают плавно, а наша кнопка — отдельное окно поверх панели и успевает за ними
-    // только с отставанием в 1–3 кадра: настоящая кнопка выглядывала. Приклеить намертво снаружи нельзя
-    // (так умеют только программы, встраивающиеся в сам Проводник), поэтому на время сдвига наша кнопка
-    // плавно растворяется (видна обычная кнопка Windows), а когда всё встало — так же плавно появляется
-    // на новом месте. 12.10.2026 пробовали слежение по снимкам экрана, по замеренной кривой и растянутую
-    // на время сдвига подложку — пользователь отверг, оставили растворение
-    const int PollMs = 50;            // как часто узнаём место кнопки у Windows
-    // Сколько кнопка спрятана, считая от начала сдвига: приложение открылось (значки едут влево) /
-    // закрылось (вправо). 12.10 подобрано с пользователем
-    const int HideOpenMs = 380, HideCloseMs = 580;
-    int _hideMs;
-    long _hideStart, _shownAt;
-    // Во время сдвига Windows сообщает место «вразнобой»: при открытии сначала промежуточное, потом конечное;
-    // при закрытии — сначала конечное, потом снова старое и промежуточные (пока значки едут). Поэтому
-    // конечным считаем самое дальнее от старого места, а промежуточные сразу после показа не замечаем —
-    // иначе кнопка пряталась второй раз, и после закрытия приложения появлялась вдвое дольше
-    const int IgnoreAfterShowMs = 800;
-    const double FadeOutMs = 100, FadeInMs = 180;
-    bool _hiding;                     // идёт сдвиг: кнопка растворена
-    Native.RECT _hideFrom;            // где стояла кнопка, когда начался сдвиг
-    Native.RECT _pending;             // куда встанем, когда сдвиг закончится
-    long _lastAnimAt, _sampledAt;
-    double _vis = 1;                  // видимость всей кнопки вместе с подложкой, 0…1
-    Grid? _root;
-
-    public StartButton(bool cover = false)
+    public StartButton(nint shell, SungGlow palette, Action wakeForMotion)
     {
-        _cover = cover;
-        WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        ShowInTaskbar = false;
-        ShowActivated = false;
-        ResizeMode = ResizeMode.NoResize;
-        Topmost = cover;
-        Width = Height = 1;
-        Left = Top = -10000;
-        Title = "HaloTaskbarLyrics Start";
-
-        var rect = new RectangleGeometry(new Rect(StrokeWidth / 2, StrokeWidth / 2, GlyphSize - StrokeWidth, GlyphSize - StrokeWidth), 1.5, 1.5);
-        var mid = GlyphSize / 2;
-        var geo = new GeometryGroup();
-        geo.Children.Add(rect);
-        geo.Children.Add(new LineGeometry(new Point(mid, StrokeWidth / 2), new Point(mid, GlyphSize - StrokeWidth / 2)));
-        geo.Children.Add(new LineGeometry(new Point(StrokeWidth / 2, mid), new Point(GlyphSize - StrokeWidth / 2, mid)));
-        geo.Freeze();
-
-        _glyph.Data = geo;
-        _glyph.Width = _glyph.Height = GlyphSize;
-        _glyph.Stroke = _stroke;
-        _glyph.StrokeThickness = StrokeWidth;
-        _glyph.Fill = _fill;
-        _glyph.HorizontalAlignment = HorizontalAlignment.Center;
-        _glyph.VerticalAlignment = VerticalAlignment.Center;
-        _glyph.RenderTransformOrigin = new Point(0.5, 0.5);
-        _glyph.RenderTransform = _scale;
-        _glyph.Effect = _glow;
-        _glyph.Opacity = 0;
-        _glyph.IsHitTestVisible = false;
-
-        _plate.Background = _plateBrush;
-        _plate.HorizontalAlignment = HorizontalAlignment.Center;
-        _plate.VerticalAlignment = VerticalAlignment.Center;
-        _plate.IsHitTestVisible = false;
-        _plate.Width = _plate.Height = PlateMax;
-
-        // Почти прозрачный фон: клики по всей площади кнопки ловим мы, а не настоящая кнопка под нами
-        var root = new Grid { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
-        root.Children.Add(_plate);
-        root.Children.Add(_glyph);
-        Content = root;
-        _root = root;
-
-        SourceInitialized += (_, _) =>
-        {
-            _hwnd = new WindowInteropHelper(this).Handle;
-            Native.MakeToolWindow(_hwnd);
-            var taskbar = Native.TaskbarHandle();
-            if (_cover)
-            {
-                // Владелец — панель задач: такое окно всегда выше неё и всего, что внутри неё
-                Native.SetOwner(_hwnd, taskbar);
-                Native.ShowWindow(_hwnd, Native.SW_HIDE);
-                return;
-            }
-            _host = taskbar;
-            _embedded = _host != IntPtr.Zero && Native.Embed(_hwnd, _host);
-            if (_embedded)
-            {
-                // Проводник переложил окна внутри панели или сменилось активное окно (открылся «Пуск») —
-                // сразу проверяем, не оказались ли под содержимым панели, не дожидаясь следующего кадра
-                _reorder = (_, _, _, _, _, _, _) => KeepOnTop();
-                _reorderHook = Native.SetWinEventHook(Native.EVENT_OBJECT_REORDER, Native.EVENT_OBJECT_REORDER,
-                    IntPtr.Zero, _reorder, Native.ProcessOf(taskbar), 0, Native.WINEVENT_OUTOFCONTEXT);
-                _foregroundHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
-                    IntPtr.Zero, _reorder, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
-                Native.OwnChildren.Add(_hwnd);
-                Native.ShowWindow(_hwnd, Native.SW_HIDE); // покажемся, когда найдём настоящую кнопку
-                Diag.Write($"Start button: embedded into {Native.ClassOf(_host)}");
-            }
-            else Diag.Write("Start button: embed failed — not shown");
-        };
-        Loaded += (_, _) =>
-        {
-            if (_cover) { if (!_shown) Native.ShowWindow(_hwnd, Native.SW_HIDE); }
-            else if (_embedded) _ = WatchAsync(_stop.Token);
-            else Close();
-        };
-        Closed += (_, _) =>
-        {
-            _stop.Cancel();
-            if (_reorderHook != IntPtr.Zero) Native.UnhookWinEvent(_reorderHook);
-            if (_foregroundHook != IntPtr.Zero) Native.UnhookWinEvent(_foregroundHook);
-            Native.OwnChildren.Remove(_hwnd);
-        };
+        wake = wakeForMotion;
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        tintTimer = new(action => dispatcher.BeginInvoke(DispatcherPriority.Render, action), TintTick);
+        parent = shell;
+        var cls = NativeSurfaceCursor.WindowClass(ClassName, Procedure);
+        if (RegisterClassW(ref cls) == 0 && Marshal.GetLastWin32Error() != 1410) throw new Win32Exception();
+        window = CreateWindowExW(LayeredToolNoActivate | 4, ClassName, "HaloTaskbarLyrics Start",
+            0x44000000, 0, 0, 1, 1, parent, 0, GetModuleHandleW(null), 0);
+        if (window == 0) throw new Win32Exception();
+        instance = this;
+        Native.OwnChildren.Add(window);
+        wash = new StartWash(palette);
+        wash.LoadMasks();
     }
 
-    // ---------------- Цвета ----------------
-
-    /// <summary>Акцентный цвет (тот же, что у кольца) и светлая ли панель задач.</summary>
-    internal void ApplyTheme(Color accent, bool lightTaskbar)
+    internal void ApplyTheme(System.Windows.Media.Color color, bool lightTaskbar)
     {
-        _stroke.Color = accent;
-        _fill.Color = accent;
-        _glow.Color = accent;
+        tintVersion++;
+        bands = null;
+        light = lightTaskbar;
+        accent = new(color.R, color.G, color.B);
+        wash.ResetPalette();
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+            @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        transparent = key?.GetValue("EnableTransparency") is not 0;
+        sampleAt = 0;
+        dirty = true;
     }
 
-    // ---------------- Каждый кадр (из OverlayWindow.AnimateRing) ----------------
-
-    /// <param name="s">Сглаженный уровень музыки 0…1 — тот же, которым дышит кольцо.</param>
-    internal void Animate(double s)
+    internal void Hide()
     {
-        if (_hwnd == IntPtr.Zero || !_shown || !(_embedded || _cover)) return;
-
-        if (_cover) { if (Native.NeedsRaise(_hwnd)) Native.BringToTop(_hwnd); }
-        else { KeepOnTop(); StepHide(); }
-
-        _startOpen = Native.IsStartMenuForeground();
-        _fade += (1 - _fade) * 0.06;
-
-        // Как у кольца: нажали — быстро сжимается в залитый квадратик, отпустили — пружинит обратно
-        bool dot = _pressed || (Twin?._pressed ?? false);
-        if (_cover && Twin != null) _press = Twin._press; // встроенная кнопка уже посчитала этот кадр — просто повторяем
-        else
-        {
-            _press += ((dot ? 1 : 0) - _press) * (dot ? 0.35 : 0.2);
-            if (_press < 0.002) _press = 0;
-        }
-        double pr = _press;
-        _glyph.Opacity = _fade * (0.45 + 0.40 * s + (0.55 - 0.40 * s) * pr);
-        _scale.ScaleX = _scale.ScaleY = (1 + 0.12 * s) * (1 - 0.55 * pr);
-        _glow.BlurRadius = 4 + 6 * s;
-        if (Math.Abs(_fill.Opacity - pr) > 0.002) _fill.Opacity = pr;
+        tintTimer.Stop();
+        if (covered) ShowWindow(cover, 0);
+        if (visible && window != 0) ShowWindow(window, 0);
+        covered = visible = false;
+        CancelPress();
     }
 
-    // ---------------- Копия «поверх всех» ----------------
-
-    /// <summary>Где сейчас стоит встроенная кнопка (null — спрятана). Для копии.</summary>
-    internal Native.RECT? VisibleRect => _shown && !_hiding ? _button : null;
-    internal Color PlateColor => _plateBrush.Color;
-    internal bool PlateShown => _plate.Visibility == Visibility.Visible;
-
-    /// <summary>Копия: встать ровно над встроенной кнопкой (rect — экранные физ. пиксели) или спрятаться (null).</summary>
-    internal void Follow(Native.RECT? rect, Color plate, bool plateShown)
+    internal void Place(WidgetTaskbar location, RECT button, bool moving = false)
     {
-        if (!_cover || _hwnd == IntPtr.Zero) return;
-        if (rect is not { } b)
+        if (window == 0 || location.Shell != parent || button.Width is < 8 or > 512 ||
+            button.Left < 0 || button.Right > location.Right || location.Height < 12)
         {
-            if (_shown) { Native.ShowWindow(_hwnd, Native.SW_HIDE); _shown = false; }
+            Hide();
             return;
         }
-        _plateBrush.Color = plate;
-        _plate.Visibility = plateShown ? Visibility.Visible : Visibility.Collapsed;
-        if (b.Left != _placed.Left || b.Top != _placed.Top || b.Right != _placed.Right || b.Bottom != _placed.Bottom || !_shown)
+        // The XAML hit rectangle may be inset vertically. Sample only at the
+        // physical taskbar edges, never through the native or custom glyph.
+        int gap = button.Left <= 2 ? button.Left : 0;
+        var next = new RECT(button.Left - gap, location.Top, button.Right, location.Top + location.Height);
+        if (moving && visible && covered && bar == location && gap == edgeGap &&
+            next.Width == bounds.Width && next.Height == bounds.Height)
         {
-            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, b.Left, b.Top, b.Width, b.Height, Native.SWP_NOACTIVATE);
-            _placed = b;
-            SizePlate(b);
-        }
-        if (!_shown)
-        {
-            _fade = 1; // копия появляется сразу, без плавного проявления, — иначе было бы видно подмену
-            Native.ShowWindow(_hwnd, Native.SW_SHOWNOACTIVATE);
-            Native.BringToTop(_hwnd);
-            _shown = true;
-        }
-    }
-
-    void SizePlate(Native.RECT b)
-    {
-        // Подложка не больше самой кнопки
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double side = Math.Min(b.Width / dpi.DpiScaleX, b.Height / dpi.DpiScaleY);
-        _plate.Width = _plate.Height = Math.Min(PlateMax, side - 6);
-    }
-
-    /// <summary>Панель задач переложила своё содержимое поверх нас — поднимаемся обратно.</summary>
-    void KeepOnTop()
-    {
-        if (_hwnd == IntPtr.Zero || !_shown) return;
-        var parent = Native.GetParent(_hwnd);
-        if (parent == IntPtr.Zero || Native.IsTopChild(parent, _hwnd)) return;
-        var cover = Diag.Enabled ? Native.ForeignAbove(parent, _hwnd) : IntPtr.Zero;
-        Native.RaiseChild(_hwnd);
-        _raises++;
-        if (Diag.Enabled && (DateTime.Now - _raiseLogged).TotalSeconds >= 5)
-        {
-            Diag.Write($"Start button: covered by {Native.ClassOf(cover)}, raised back ({_raises} times so far), parent {Native.ClassOf(parent)}, fg {Native.ForegroundInfo()}");
-            _raiseLogged = DateTime.Now;
-        }
-    }
-
-    // ---------------- Где настоящая кнопка ----------------
-
-    /// <summary>
-    /// 10 раз в секунду узнаём, где настоящая кнопка «Пуск» (на панели по центру она сдвигается,
-    /// когда открываются и закрываются приложения), раз в секунду — цвет панели вокруг неё.
-    /// </summary>
-    async Task WatchAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                var found = await Task.Run(() => FindButton());
-                if (ct.IsCancellationRequested) break;
-                // Windows иногда не отдаёт положение кнопки (например, пока открыт «Пуск» или поиск).
-                // Тогда остаёмся на прежнем месте — пока сама панель задач не сдвинулась и не изменилась
-                var bar = Native.GetTaskbarRect();
-                if (found != null) { _lost = 0; _taskbarAtFound = bar; }
-                else if (_button != null && SameRect(bar, _taskbarAtFound))
-                {
-                    found = _button;
-                    if (++_lost == 1) Diag.Write($"Start button: lookup failed ({_lookupError}), keeping the last position");
-                }
-                if (found != null && _lost == 0 && _button != null && _lostLogged) { Diag.Write("Start button: found again"); }
-                _lostLogged = _lost > 0;
-                var r = found;
-                if ((r == null) != (_button == null)) Diag.Write(r is { } f ? $"Start button: found {f.Left},{f.Top}-{f.Right},{f.Bottom}" : $"Start button: not found ({_lookupError}) — hidden");
-                if (_lost > 0) Place(); // положение не узнали — стоим, где стояли (плавный сдвиг, если был, доедет сам)
-                else Retarget(r);
-                // Цвет подложки: не во время нажатия и не при открытом «Пуске»
-                if (r is { } rr && (Environment.TickCount64 - _sampledAt >= 1000 || _plateBrush.Color.A == 0) && _press == 0 && !_startOpen && !_hiding)
-                {
-                    _sampledAt = Environment.TickCount64;
-                    var c = await Task.Run(() => SampleColor(rr));
-                    if (c is { } col && !ct.IsCancellationRequested)
-                    {
-                        _plateBrush.Color = col;
-                        _plate.Visibility = Visibility.Visible;
-                    }
-                }
-            }
-            catch (Exception ex) { App.Log("Start button: " + ex.Message); }
-            int delay = PollMs;
-            try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { break; }
-        }
-    }
-
-    /// <summary>Windows сообщила, где настоящая кнопка. Сдвиг вбок — растворяемся до конца сдвига.</summary>
-    void Retarget(Native.RECT? r)
-    {
-        long now = Environment.TickCount64;
-        if (_hiding)
-        {
-            // Во время сдвига только запоминаем, куда встать (Windows может отдать место в несколько приёмов)
-            if (r is { } m && m.Top == _hideFrom.Top && m.Bottom == _hideFrom.Bottom)
-            {
-                if (Math.Abs(m.Left - _hideFrom.Left) > Math.Abs(_pending.Left - _hideFrom.Left)) _pending = m;
-                return;
-            }
-            _hiding = false; // кнопка пропала, сменилась панель — показываемся как обычно
-        }
-        else if (r is { } k && _button is { } shownAt && now - _shownAt < IgnoreAfterShowMs
-            && k.Top == shownAt.Top && k.Bottom == shownAt.Bottom
-            && k.Left >= Math.Min(_hideFrom.Left, shownAt.Left) && k.Left <= Math.Max(_hideFrom.Left, shownAt.Left))
-        {
-            return; // значки ещё доезжают, а мы уже на конечном месте — не дёргаемся
-        }
-        else if (r is { } n && _button is { } b && _shown && Native.WindowsBuild >= 22000
-            && n.Top == b.Top && n.Bottom == b.Bottom && n.Left != b.Left && Math.Abs(n.Left - b.Left) <= b.Width * 2)
-        {
-            _hiding = true;
-            _hideFrom = b;
-            _pending = n;
-            _hideMs = n.Left < b.Left ? HideOpenMs : HideCloseMs;
-            _hideStart = now;
-            Diag.Write($"Start button: shift {b.Left} → {n.Left}, hiding until the icons stop");
+            // Reuse both composed surfaces instead of reading back the screen
+            // synchronously and rebuilding the material on each pixel of travel.
+            bounds = next;
+            tintVersion++;
+            var origin = new POINT(next.Left, next.Top);
+            MapWindowPoints(0, parent, ref origin, 1);
+            const uint moveOnly = 0x0015; // NOSIZE | NOZORDER | NOACTIVATE
+            SetWindowPos(cover, 0, next.Left, next.Top, 0, 0, moveOnly);
+            SetWindowPos(window, 0, origin.X, origin.Y, 0, 0, moveOnly);
+            if (transparent) FollowBackdrop(200);
             return;
         }
-        if (r is { } same && _button is { } cur && SameRect(same, cur)) { Place(); return; }
-        _button = r;
-        Place();
+        if (visible && gap == edgeGap && bounds.Equals(next) && bar == location && Bounds(window).Equals(bounds) &&
+            (cover == 0 || covered && Bounds(cover).Equals(bounds) && IsWindowVisible(cover))) return;
+        bar = location;
+        tintVersion++;
+        bands = null;
+        edgeGap = gap;
+        bounds = next;
+        if (surface?.Width != bounds.Width || surface.Height != bounds.Height)
+        {
+            var replacement = new WidgetSurface(bounds.Width, bounds.Height);
+            surface?.Dispose();
+            surface = replacement;
+        }
+        dirty = true;
+        sampleAt = 0;
+        // Explorer can reorder the XAML bridge before a foreground event
+        // is delivered. Keep an owned popup mapped for the entire life of
+        // the visible taskbar. The embedded child stays as a fallback.
+        if (cover == 0)
+            cover = CreateWindowExW(LayeredToolNoActivate, ClassName, "HaloTaskbarLyrics Start cover",
+                0x80000000, 0, 0, 1, 1, parent, 0, GetModuleHandleW(null), 0);
+        covered = cover != 0;
+        Draw(Math.Max(0, lastLevel) / 255d);
+        if (!visible)
+        {
+            SetWindowPos(window, 0, 0, 0, 0, 0, 0x0053);
+            visible = true;
+        }
+        if (covered) SetWindowPos(cover, -1, 0, 0, 0, 0, 0x0053);
+        Stack();
+        if (Diag.Enabled)
+        {
+            var actual = Bounds(window);
+            Diag.Write($"Start hwnd={window} cover={cover} x={actual.Left} y={actual.Top} w={actual.Width} h={actual.Height} material={surface.Sampled}");
+        }
     }
 
-    /// <summary>Каждый кадр: плавное растворение на время сдвига и появление на новом месте.</summary>
-    void StepHide()
+    internal void Stack()
+    {
+        if (visible && window != 0 && !Native.IsTopChild(parent, window)) bar.StackChild(window);
+    }
+
+    internal void Animate(double level, bool glowEnabled, double attack, double glowLevel, double seconds)
+    {
+        if (!visible || window == 0 || surface == null) return;
+        Stack();
+        long now = Environment.TickCount64;
+        // Some borderless apps move without a system move/size notification.
+        if (transparent && !tintTimer.IsActive && now >= checkForegroundAt)
+        {
+            checkForegroundAt = now + 32;
+            if (ForegroundMoved()) FollowBackdrop(200);
+        }
+        if (now >= sampleAt && !tintTimer.IsActive) RefreshBackground();
+        startOpen = Native.IsStartMenuForeground();
+        var dot = pressedWindow != 0;
+        double previous = press;
+        press += ((dot ? 1 : 0) - press) * (dot ? 0.35 : 0.2);
+        if (press < .002) press = 0;
+        if (press > .998) press = 1;
+        int quantized = (int)Math.Round(Math.Clamp(level, 0, 1) * 255);
+        var nextGlow = GlyphGlow.At(quantized / 255d, glowEnabled, Math.Round(attack * 255) / 255);
+        bool washChanged = glowEnabled && wash.Update(glowLevel, seconds);
+        if (dirty || previous != press || quantized != lastLevel || fade < 1 || glow != nextGlow || washChanged)
+        {
+            glow = nextGlow;
+            lastLevel = quantized;
+            Draw(quantized / 255d);
+        }
+    }
+
+    bool OverlapsSlot(RECT r) => r.Bottom >= bounds.Top - 60 && r.Right > bounds.Left - 60 && r.Left < bounds.Right + 60;
+
+    bool ForegroundMoved()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == 0 || !GetWindowRect(foreground, out var r) || foregroundBounds.Equals(r)) return false;
+        bool near = OverlapsSlot(r) || OverlapsSlot(foregroundBounds);
+        foregroundBounds = r;
+        return near;
+    }
+
+    internal void OnShellEvent(uint ev)
+    {
+        if (!visible || !transparent) return;
+        // EVENT_SYSTEM_MOVESIZESTART/END, FOREGROUND, MINIMIZESTART/END.
+        if (ev == 0x000A) { movingUntil = Environment.TickCount64 + 15000; FollowBackdrop(120); }
+        else if (ev == 0x000B) { movingUntil = 0; FollowBackdrop(250); }
+        else if (ev is 0x0003 or 0x0016 or 0x0017) FollowBackdrop(300);
+    }
+
+    void FollowBackdrop(int ms)
     {
         long now = Environment.TickCount64;
-        double dt = _lastAnimAt == 0 ? 16 : Math.Clamp(now - _lastAnimAt, 0, 50);
-        _lastAnimAt = now;
-        if (_hiding && _vis <= 0 && now - _hideStart >= _hideMs)
-        {
-            _hiding = false;
-            _button = _pending;
-            _shownAt = now;
-            Place();
-            Diag.Write($"Start button: shown again at {_pending.Left}");
-        }
-        _vis = _hiding ? Math.Max(0, _vis - dt / FadeOutMs) : Math.Min(1, _vis + dt / FadeInMs);
-        if (_root != null && Math.Abs(_root.Opacity - _vis) > 0.001) _root.Opacity = _vis;
+        fastUntil = Math.Max(fastUntil, now + ms);
+        if (tintTimer.IsActive) return;
+        burstStart = now;
+        tintReads = tintUpdates = 0;
+        try { tintTimer.Begin(60); tintTimer.ScheduleNext(); }
+        catch (Win32Exception ex) { tintTimer.Stop(); Diag.Write("Start tint timer: " + ex.Message); }
     }
 
-    /// <summary>Прямоугольник настоящей кнопки «Пуск», физ. пиксели. Вызывается из фонового потока.</summary>
-    Native.RECT? FindButton()
+    void TintTick()
     {
-        var taskbar = Native.TaskbarHandle();
-        if (taskbar == IntPtr.Zero) return null;
-        // Windows 10: кнопка — обычное окно "Start" внутри панели
-        if (Native.WindowsBuild < 22000) return Native.GetStartWindowRect(taskbar);
-
-        // Windows 11: кнопка нарисована на XAML — находим её через UI Automation один раз, а дальше
-        // только читаем её прямоугольник (это дёшево). Найденный элемент не выбрасываем, пока он работает:
-        // повторный поиск, пока открыт «Пуск» или поиск, Windows иногда отвечает «не найдено»
-        if (_uia != null)
+        long now = Environment.TickCount64;
+        if (ForegroundMoved()) fastUntil = now + 200;
+        if (now >= Math.Max(fastUntil, movingUntil) || !transparent || !visible)
         {
-            try
-            {
-                if (ToRect(_uia.Current.BoundingRectangle) is { } r) return r;
-            }
-            catch (Exception ex) { _lookupError = ex.Message; }
-            _uia = null; // элемент устарел (например, Проводник перестроил панель) — найдём заново
+            tintTimer.Stop();
+            if (Diag.Enabled && now - burstStart > 450)
+                Diag.Write($"Start tint: {tintUpdates} changes in {tintReads} reads over {now - burstStart}ms");
         }
+        if (now < fastUntil || now >= sampleAt) RefreshBackground();
+    }
 
-        // Искать заново — не чаще раза в секунду: полный поиск по панели стоит десятки миллисекунд
-        if ((DateTime.Now - _uiaFound).TotalSeconds < 1) return null;
-        _uiaFound = DateTime.Now;
+    async void RefreshBackground()
+    {
+        if (reading || !visible || surface is not { } target || instance != this) return;
+        int version = tintVersion, gap = edgeGap, margin = target.Margin;
+        var area = bounds;
+        sampleAt = Environment.TickCount64 + (transparent ? 1000 : 3000);
+        reading = true;
         try
         {
-            var el = AutomationElement.FromHandle(taskbar).FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "StartButton"));
-            if (el != null && ToRect(el.Current.BoundingRectangle) is { } r)
+            if (sampler != null && (sampler.Width != area.Width || sampler.Height != area.Height))
             {
-                _uia = el;
-                return r;
+                sampler.Dispose();
+                sampler = null;
             }
-            _lookupError = el == null ? "StartButton element not found" : "empty rectangle";
+            var scratch = sampler ??= new WidgetSurface(area.Width, area.Height);
+            var colors = bands ??= new SKColor[area.Width * area.Height];
+            tintReads++;
+            bool ok = await Task.Run(() => scratch.ReadBands(area, margin, colors));
+            if (!ok || instance != this || !visible || tintVersion != version || target != surface) return;
+            target.RefreshTint(colors, transparent, gap);
+            tintUpdates++;
+            Draw(Math.Max(0, lastLevel) / 255d);
         }
-        catch (Exception ex) { _lookupError = ex.Message; }
-        return Native.GetStartWindowRect(taskbar);
-    }
-
-    static Native.RECT? ToRect(Rect r) =>
-        r.IsEmpty || r.Width < 8 || r.Height < 8 ? null : new Native.RECT
+        catch (Exception ex) { Diag.Write("Start tint failure: " + ex.Message); }
+        finally
         {
-            Left = (int)Math.Round(r.Left), Top = (int)Math.Round(r.Top),
-            Right = (int)Math.Round(r.Right), Bottom = (int)Math.Round(r.Bottom),
-        };
-
-    static bool SameRect(Native.RECT? a, Native.RECT? b) =>
-        a is { } x && b is { } y && x.Left == y.Left && x.Top == y.Top && x.Right == y.Right && x.Bottom == y.Bottom;
-
-    /// <summary>Встаём ровно над настоящей кнопкой (или прячемся, если её не нашли).</summary>
-    void Place()
-    {
-        if (_button is not { } b || b.Width <= 0 || _host == IntPtr.Zero || Native.GetParent(_hwnd) != _host)
-        {
-            if (_shown) { Native.ShowWindow(_hwnd, Native.SW_HIDE); _shown = false; }
-            return;
+            reading = false;
+            if (instance != this) { sampler?.Dispose(); sampler = null; }
         }
-        if (b.Left != _placed.Left || b.Top != _placed.Top || b.Right != _placed.Right || b.Bottom != _placed.Bottom || !_shown)
+    }
+
+    void Draw(double level)
+    {
+        var target = surface!;
+        if (!visible || sampleAt == 0)
         {
-            var (cx, cy) = Native.ToClient(_host, b.Left, b.Top);
-            Native.SetWindowPos(_hwnd, IntPtr.Zero, cx, cy, b.Width, b.Height, Native.SWP_NOACTIVATE);
-            _placed = b;
-            SizePlate(b);
+            using var timing = new Diag.Timing("Start background sample");
+            target.Sample(bounds.Left, bar.Top, light, transparent,
+                (int)Math.Round(4 * bar.Dpi / 96d), !visible, edgeGap);
+            sampleAt = Environment.TickCount64 + (transparent ? 1000 : 3000);
         }
-        if (!_shown) { Native.ShowWindow(_hwnd, Native.SW_SHOWNOACTIVATE); _shown = true; }
-    }
-
-    /// <summary>Цвет панели задач по краям кнопки (там нет ни значка, ни нашего свечения). Из фонового потока.</summary>
-    static Color? SampleColor(Native.RECT r)
-    {
-        int y1 = r.Top + r.Height / 4, y2 = r.Top + r.Height * 3 / 4;
-        return Native.SampleScreen(new[] { (r.Left + 1, y1), (r.Left + 1, y2), (r.Right - 2, y1), (r.Right - 2, y2) });
-    }
-
-    // ---------------- Мышь ----------------
-
-    protected override void OnMouseLeave(MouseEventArgs e)
-    {
-        base.OnMouseLeave(e);
-        if (!IsMouseCaptured) _pressed = false;
-    }
-
-    protected override void OnLostMouseCapture(MouseEventArgs e)
-    {
-        base.OnLostMouseCapture(e);
-        _pressed = false; // окно спрятали посреди нажатия — кнопка не должна «залипнуть» нажатой
-    }
-
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonDown(e);
-        e.Handled = true;
-        MenuWindow.CloseOpen();
-        // Был ли открыт «Пуск» до клика (значение прошлого кадра: сам клик мог его уже закрыть)
-        _startWasOpen = _startOpen;
-        _pressed = true;
-        CaptureMouse();
-    }
-
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonUp(e);
-        e.Handled = true;
-        bool wasPressed = _pressed;
-        _pressed = false;
-        if (IsMouseCaptured) ReleaseMouseCapture();
-        if (!wasPressed || !CursorInside()) return; // увели мышь с кнопки — как у обычной кнопки, ничего не делаем
-        // Меню «Пуск» было открыто: клик его закрывает. Если Windows не закрыла его сама — закрываем клавишей Win
-        if (_startWasOpen)
+        target.Background(light, edgeGap);
+        var canvas = target.Canvas;
+        canvas.Save();
+        // Keep Explorer's colour sampling bands free of even the widest blur.
+        canvas.ClipRect(new SKRect(edgeGap, target.Margin, target.Width, target.Height - target.Margin));
+        canvas.Translate((bounds.Width + edgeGap) / 2f, bounds.Height / 2f);
+        canvas.Scale((float)(bar.Dpi / 96d * (1 + .12 * level) * (1 - .55 * press)));
+        fade += (1 - fade) * .06;
+        if (fade > .998) fade = 1;
+        ink.Style = SKPaintStyle.Stroke;
+        if (glow.Opacity > 0)
         {
-            if (Native.IsStartMenuForeground()) Native.PressKeys(Native.VK_LWIN);
+            double halo = fade * GlyphGlow.HaloOpacity(level, .45, press);
+            wash.Draw(canvas, halo, glow, accent);
         }
-        else Native.PressKeys(Native.VK_LWIN);
+        ink.Color = accent.WithAlpha((byte)Math.Round(fade * GlyphGlow.InkOpacity * 255));
+        canvas.DrawPath(wash.Glyph, ink);
+        if (press > 0)
+        {
+            ink.Style = SKPaintStyle.Fill;
+            ink.Color = accent.WithAlpha((byte)Math.Round(fade * press * GlyphGlow.InkOpacity * 255));
+            canvas.DrawPath(wash.Glyph, ink);
+        }
+        canvas.Restore();
+        var origin = new POINT(bounds.Left, bounds.Top);
+        MapWindowPoints(0, parent, ref origin, 1);
+        target.Present(window, origin.X, origin.Y, bounds.Width);
+        if (covered)
+        {
+            try { target.Present(cover, bounds.Left, bounds.Top, bounds.Width); }
+            catch (Win32Exception error)
+            {
+                Diag.Write("Start cover: " + error.Message);
+                DestroyWindow(cover);
+                cover = 0;
+                covered = false;
+            }
+        }
+        dirty = false;
     }
 
-    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    void CancelPress()
     {
-        base.OnMouseRightButtonUp(e);
-        e.Handled = true;
-        MenuWindow.CloseOpen();
-        Native.PressKeys(Native.VK_LWIN, Native.VK_X); // системное меню Win+X, как у настоящей кнопки
+        nint old = pressedWindow;
+        pressedWindow = 0;
+        if (old != 0 && GetCapture() == old) ReleaseCapture();
     }
 
-    bool CursorInside() =>
-        Native.GetCursorPos(out var p) && Native.GetWindowRect(_hwnd, out var r)
-        && p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom;
+    static nint WindowProcedure(nint hwnd, uint msg, nuint wp, nint lp)
+    {
+        try
+        {
+            if (instance is { } self && (hwnd == self.window || hwnd == self.cover))
+            {
+                switch (msg)
+                {
+                    case 0x0021: return 3;
+                    case 0x0082:
+                        if (hwnd == self.window) { Native.OwnChildren.Remove(hwnd); self.window = 0; }
+                        else self.cover = 0;
+                        break;
+                    case 0x001F: case 0x0215:
+                        if (self.pressedWindow == hwnd) self.CancelPress();
+                        break;
+                    case 0x0201:
+                        self.wake();
+                        self.startOpen = Native.IsStartMenuForeground();
+                        if (Diag.Enabled) Diag.Write($"Start press hwnd={hwnd} cover={self.cover} open={self.startOpen}");
+                        MenuWindow.CloseOpen();
+                        self.wasOpen = self.startOpen;
+                        self.pressedWindow = hwnd;
+                        SetCapture(hwnd);
+                        return 0;
+                    case 0x0202:
+                        if (self.pressedWindow != hwnd) return 0;
+                        self.wake();
+                        self.CancelPress();
+                        if (GetCursorPos(out var p) && self.bounds.Contains(p.X, p.Y) &&
+                            (!self.wasOpen || Native.IsStartMenuForeground())) Native.PressKeys(Native.VK_LWIN);
+                        return 0;
+                    case 0x0205:
+                        MenuWindow.CloseOpen();
+                        Native.PressKeys(Native.VK_LWIN, Native.VK_X);
+                        return 0;
+                }
+            }
+        }
+        catch (Exception ex) { App.Log("Start: " + ex.Message); }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    [DllImport("user32")] static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32")] static extern nint SetCapture(nint hwnd);
+    [DllImport("user32")] static extern nint GetCapture();
+    [DllImport("user32")] static extern bool ReleaseCapture();
+
+    public void Dispose()
+    {
+        tintTimer.Dispose();
+        if (!reading) { sampler?.Dispose(); sampler = null; }
+        CancelPress();
+        instance = null;
+        Native.OwnChildren.Remove(window);
+        if (cover != 0) DestroyWindow(cover);
+        if (window != 0) DestroyWindow(window);
+        cover = window = 0;
+        surface?.Dispose();
+        wash.Dispose();
+        ink.Dispose();
+    }
 }

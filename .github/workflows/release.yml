@@ -1,7 +1,7 @@
-# Builds HaloTaskbarLyrics.exe on GitHub's servers and creates a DRAFT release.
+# Packages the complete HaloTaskbarLyrics folder on GitHub's servers and creates a DRAFT release.
 # How to release: raise <Version> in src/HaloTaskbarLyrics.csproj, commit, then push a tag with the same number:
 #   git tag v0.2.0 && git push origin v0.2.0   (or create the tag in GitHub Desktop)
-# Then open the draft on GitHub, check the exe on virustotal.com and press "Publish release".
+# Verify the exact archive on Windows before publishing it.
 name: Release
 
 on:
@@ -31,20 +31,25 @@ jobs:
 
       - name: Build
         shell: pwsh
-        run: dotnet publish src/HaloTaskbarLyrics.csproj -c Release -o publish
+        run: |
+          dotnet run --project tests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./Build.ps1 -Destination ./publish
+          Compress-Archive -Path publish/* -DestinationPath HaloTaskbarLyrics-win-x64.zip
 
       - name: Checksum
         shell: pwsh
         run: |
-          $h = (Get-FileHash publish/HaloTaskbarLyrics.exe -Algorithm SHA256).Hash.ToLower()
-          "$h  HaloTaskbarLyrics.exe" | Out-File -Encoding ascii publish/HaloTaskbarLyrics.exe.sha256
+          $h = (Get-FileHash HaloTaskbarLyrics-win-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$h  HaloTaskbarLyrics-win-x64.zip" | Out-File -Encoding ascii HaloTaskbarLyrics-win-x64.zip.sha256
           "SHA-256: $h"
 
       - name: Create draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "${{ github.ref_name }}"
-          publish/HaloTaskbarLyrics.exe publish/HaloTaskbarLyrics.exe.sha256
-          --draft --title "HaloTaskbarLyrics ${{ github.ref_name }}" --generate-notes
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag --json url
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          gh release create $tag HaloTaskbarLyrics-win-x64.zip HaloTaskbarLyrics-win-x64.zip.sha256 --draft --title "HaloTaskbarLyrics $tag" --generate-notes

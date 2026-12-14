@@ -13,7 +13,8 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
 
     <!-- Версия программы. Для нового релиза поднять здесь и поставить такой же тег на GitHub: v0.2.0 -->
-    <Version>0.3.1</Version>
+    <Version>0.4.0-preview.1</Version>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <!-- Сведения о программе в свойствах exe. Файл без них антивирусы считают подозрительнее -->
     <Product>HaloTaskbarLyrics</Product>
@@ -52,4 +53,9 @@
     <Using Include="System.Net.Http" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../ui/SettingsProtocol.cs" Link="SettingsProtocol.cs" />
+    <EmbeddedResource Include="Taskbar/StartMasks.br" LogicalName="StartMasks.br" />
+  </ItemGroup>
+  <Import Project="Surfaces.props" />
 </Project>

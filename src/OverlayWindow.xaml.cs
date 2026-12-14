@@ -16,10 +16,12 @@ public partial class OverlayWindow : Window
 {
     readonly MediaWatcher _media = new();
     readonly Settings _settings = Settings.Load();
+    internal string? InitialCommand { get; init; }
     readonly LyricsService _lyrics;
 
-    readonly DispatcherTimer _slow = new() { Interval = TimeSpan.FromSeconds(1) }; // опрос плеера, позиция окна
-    readonly DispatcherTimer _trayTimer = new() { Interval = TimeSpan.FromMilliseconds(400) }; // граница трея
+    // Explorer can keep input pending on the shared queue while Start is open.
+    // Background-priority work, including the default DispatcherTimer, then waits.
+    readonly DispatcherTimer _slow = new(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromSeconds(30) }; // первая проверка через 30 с, дальше раз в сутки
     Updater.Release? _update;   // найденная новая версия
     bool _updateBusy;
@@ -28,6 +30,7 @@ public partial class OverlayWindow : Window
     IntPtr _hwnd;
     MediaSnapshot? _snap;
     TrackInfo? _track;
+    string? _trackKey;
     List<LyricLine>? _lines;
     string _source = "";
     int _shownIndex = int.MinValue;
@@ -48,10 +51,8 @@ public partial class OverlayWindow : Window
     Color _sung;                // цвет пропетой части: обычный или акцентный
 
     // Свечение пропетого текста
-    LinearGradientBrush _glowBrush = new();
-    Color _glowA, _glowB;
+    readonly SungGlow _sungGlow = new();
     readonly Stopwatch _clock = Stopwatch.StartNew();
-    const int GlowStops = 8;
 
     // Кольцо-визуализатор (видно всегда) и звук для «дыхания»
     readonly AudioLevel _audio = new();
@@ -60,33 +61,19 @@ public partial class OverlayWindow : Window
     bool _ringPressed;          // кнопку мыши держат на кольце — оно сжимается в залитую точку
     double _ringPress;          // 0…1, плавно
     readonly SolidColorBrush _ringFill = new(Colors.Transparent) { Opacity = 0 };
-    int? _trayLeft;             // левая граница трея, физ. пиксели
-    int _trayButton;            // ширина кнопки трея, физ. пиксели (0 — неизвестна)
-    bool _trayBusy;
-    // ---- Режим «Прижать слева к значкам» (DockToIcons — к «Пуску», DockToFirstIcon — к первому значку) ----
-    bool IconsDock => _settings.DockToIcons || _settings.DockToFirstIcon;
-    readonly DispatcherTimer _iconsTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
-    int? _iconsLeft;            // левый край кнопки «Пуск» Windows (= начало ряда значков), физ. пиксели — куда едем
-    int _iconsSlot;             // ширина кнопки «Пуск», физ. пиксели: кольцо стоит в такой же «ячейке», как значок
-    double? _iconsShown;        // где сейчас правый край виджета (плавно едет к _iconsLeft)
-    long _iconsHoldUntil;       // до этого момента не едем вправо (см. RefreshIcons)
-    bool _iconsBusy;
     int _embedFails;            // сколько раз подряд не удалось встроиться в панель (пробуем снова каждую секунду)
     bool _embedOff;             // встраивание в панель не удалось или выключено «спасательным кругом» (до перезапуска)
-    int _buttonOddHits;         // сколько проверок подряд стрелка трея «необычной» ширины
     int _fullscreenHits;        // сколько проверок подряд поверх панели полноэкранное окно
     Native.WinEventProc? _winEvent; // держим ссылку, иначе сборщик мусора удалит обработчик
     IntPtr _winEventHook;
     StartButton? _start;        // своя кнопка «Пуск» (если включена в меню)
-    StartButton? _startCover;   // её копия «поверх всех», пока активна панель задач или открыт «Пуск»
-    Color _ringColor = Colors.White;
     bool _lightBar;
 
     bool _titleGlow;            // текст не найден — свечение на весь заголовок
     bool _glowOn;               // свечение пропетого текста сейчас видно (тоже «дышит» от музыки)
     double _noteLevel;
     double _glowFast, _glowSlow;  // уровень для свечения: быстрый (вспышки) и медленный (фон)
-    internal const double GlowOpacity = 0.5;
+    internal const double GlowOpacity = SungGlow.Opacity;
 
     const int NoTimelineIndex = -1000;
 
@@ -147,12 +134,17 @@ public partial class OverlayWindow : Window
             HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
             // Прижаты к трею: пока не узнали его границу, виджет невидим — иначе он на долю секунды
             // появлялся сильно левее и потом перепрыгивал на место (см. Reveal)
-            if (_settings.DockToTray || IconsDock) Opacity = 0;
+            if (_settings.DockToTray || IconsDock || _settings.DockToLeft) Opacity = 0;
             Attach();
             PlaceWindow();
             DiagState("Started");
             // Смена активного окна, сворачивание/разворачивание, Win+D — сразу проверяем, не оказались ли под панелью
-            _winEvent = (_, _, _, _, _, _, _) => EnsureOnTop();
+            _winEvent = (_, ev, _, _, _, _, _) =>
+            {
+                EnsureOnTop();
+                _start?.OnShellEvent(ev);
+                RequestLayout();
+            };
             _winEventHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_MINIMIZEEND,
                 IntPtr.Zero, _winEvent, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
         };
@@ -163,26 +155,35 @@ public partial class OverlayWindow : Window
             try { await _media.StartAsync(); }
             catch (Exception ex) { App.Log(ex.ToString()); ShowStatus(SymError, L.S("noSmtc")); }
             _slow.Start();
-            _trayTimer.Start();
-            RefreshTray(); // граница трея — сразу, не дожидаясь первого тика (0,4 с)
-            _iconsTimer.Start();
-            RefreshIcons();
+            StartTracking();
             _ = RevealLaterAsync();
             if (Updater.Configured && _settings.AutoUpdate) _updateTimer.Start();
-            CompositionTarget.Rendering += OnRender; // ~60 кадров/с для плавной заливки
+            _idleTick.Tick += IdleFrame;
+            _motionUntil = Environment.TickCount64 + 1500;
+            CompositionTarget.Rendering += OnRender;
+            _frameWatch = new System.Threading.Timer(CheckFrameClock, Dispatcher, 250, 16);
             UpdateStartButton();
             await PollAsync();
+            if (InitialCommand != null) RunCommand(InitialCommand);
         };
         Closed += (_, _) =>
         {
             CompositionTarget.Rendering -= OnRender;
+            _idleTick.Stop();
+            _idleTick.Tick -= IdleFrame;
+            _frameWatch?.Dispose();
+            _frameWatch = null;
+            _rescueClock?.Dispose();
+            HideTip();
+            _tipWin?.Dispose();
+            LyricsFlyout.DiscardPrepared();
             LyricsFlyout.CloseOpen();
-            _start?.Close();
-            _startCover?.Close();
+            StopTracking();
+            _start?.Dispose();
+            MenuWindow.CloseOpen();
+            SettingsHost.Shutdown();
             Native.OwnChildren.Remove(_hwnd);
             _slow.Stop();
-            _trayTimer.Stop();
-            _iconsTimer.Stop();
             _updateTimer.Stop();
             _audio.Dispose();
             if (_winEventHook != IntPtr.Zero) Native.UnhookWinEvent(_winEventHook);
@@ -193,9 +194,6 @@ public partial class OverlayWindow : Window
         };
 
         _slow.Tick += async (_, _) => { KeepOnTaskbar(); UpdateStartButton(); await PollAsync(); };
-        // Трей проверяем чаще: когда появляется новый значок, виджет должен уступить место сразу
-        _trayTimer.Tick += (_, _) => RefreshTray();
-        _iconsTimer.Tick += (_, _) => RefreshIcons();
         _updateTimer.Tick += async (_, _) =>
         {
             _updateTimer.Interval = TimeSpan.FromHours(24);
@@ -240,7 +238,7 @@ public partial class OverlayWindow : Window
     internal TimeSpan RawPosition => _snap is { } s ? s.Position + (s.Playing ? _sincePoll.Elapsed * s.Rate : TimeSpan.Zero) : TimeSpan.Zero;
     internal double LineFill(int i, TimeSpan pos) => _lines != null && i >= 0 && i < _lines.Count ? Fraction(i, pos) : 0;
     /// <summary>Ручной сдвиг синхронизации текущего трека (меню «Синхронизация»).</summary>
-    internal TimeSpan TrackOffset => _track != null ? TimeSpan.FromMilliseconds(_settings.TrackOffsets.GetValueOrDefault(_track.Key)) : TimeSpan.Zero;
+    internal TimeSpan TrackOffset => _trackKey != null ? TimeSpan.FromMilliseconds(_settings.TrackOffsets.GetValueOrDefault(_trackKey)) : TimeSpan.Zero;
     /// <summary>Когда заливка строки i доходит до конца (для панели с текстом).</summary>
     internal TimeSpan LineEndAt(int i) => _lines != null && i >= 0 && i < _lines.Count ? LineEnd(i) : TimeSpan.Zero;
     internal Task RefreshMediaAsync() => PollAsync();
@@ -273,11 +271,15 @@ public partial class OverlayWindow : Window
         if (LyricsFlyout.IsOpen) LyricsFlyout.CloseOpen();
         // Ничего не играет (нет ни одного плеера с треком) — панель не открываем: показывать в ней нечего
         else if (_track == null) Diag.Write("Flyout: not opened, no media source");
-        else if (!LyricsFlyout.JustClosed) LyricsFlyout.Open(this); // только что закрылась этим же кликом — не открываем снова
+        else LyricsFlyout.Open(this);
     }
 
-    /// <summary>Курсор над кольцом (его колонкой справа).</summary>
-    bool IsOverRing(MouseEventArgs e) => e.GetPosition(Stage).X >= Stage.ActualWidth - RingColumn.ActualWidth - 2;
+    bool IsOverRing(MouseEventArgs e)
+    {
+        double x = e.GetPosition(Stage).X;
+        return _settings.DockToLeft ? x <= LeadingColumn.ActualWidth + 2 :
+            x >= Stage.ActualWidth - RingColumn.ActualWidth - 2;
+    }
 
     // ---------------- Трек и текст ----------------
 
@@ -289,15 +291,24 @@ public partial class OverlayWindow : Window
         {
             var snap = await _media.PollAsync();
             _snap = snap;
+            _watchPlaying = snap?.Playing == true;
+            if (_watchPlaying || (_track == null) != (snap == null)) WakeForMotion();
             _sincePoll.Restart();
 
             var t = snap?.Track;
-            if (t?.Key != _track?.Key)
+            string? key = t?.Key;
+            if (key != _trackKey)
             {
                 Diag.Write(t == null ? "Track: none" : $"Track: \"{t.Artist}\" — \"{t.Title}\", album \"{t.Album}\", {t.Duration:m\\:ss}, player {t.Source}");
                 _track = t;
+                _trackKey = key;
+                WakeForMotion();
                 OnTrackChanged();
-                if (t != null) RememberCover(t);
+                if (t != null)
+                {
+                    RememberCover(t);
+                    LyricsFlyout.PrepareSoon(this);
+                }
             }
         }
         catch (Exception ex) { App.Log(ex.ToString()); }
@@ -359,6 +370,7 @@ public partial class OverlayWindow : Window
                 _lines = lines;
                 _source = r.Source;
                 _shownIndex = int.MinValue; // OnRender сам покажет нужную строку
+                WakeForMotion();
             }
             else
             {
@@ -383,15 +395,162 @@ public partial class OverlayWindow : Window
         var s = _snap!;
         var p = s.Position;
         if (s.Playing) p += _sincePoll.Elapsed * s.Rate;
-        int offset = _track != null ? _settings.TrackOffsets.GetValueOrDefault(_track.Key) : 0;
-        return p + TimeSpan.FromMilliseconds(offset);
+        return p + TrackOffset;
+    }
+
+    long _lastFrameStamp;
+    TimeSpan _lastGcPause;
+    double _lastWidgetMs;
+    System.Threading.Timer? _frameWatch;
+    HaloBattery.Host.Surfaces.NativeAnimationClock? _rescueClock;
+    readonly FrameRecovery _recovery = new();
+    volatile bool _watchPlaying;
+    volatile int _staleMs = 25;
+    int _wakeQueued;
+    long _rescueStarted;
+    int _rescueFrames;
+    long _lastRescuePoll;
+
+    // Explorer can suspend WPF's normal render requests after opening Start
+    // while the window continues to process messages. The independent timer
+    // never touches WPF or queues work during normal rendering.
+    void CheckFrameClock(object? state)
+    {
+        long frame = Volatile.Read(ref _lastFrameStamp);
+        if (!_watchPlaying || frame == 0 || Stopwatch.GetElapsedTime(frame).TotalMilliseconds < _staleMs ||
+            Interlocked.Exchange(ref _wakeQueued, 1) != 0) return;
+        var dispatcher = (Dispatcher)state!;
+        long queued = Stopwatch.GetTimestamp();
+        dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
+        {
+            try
+            {
+                if (!_watchPlaying || _frameWatch == null || _lastFrameStamp != frame ||
+                    _hiddenForFullscreen || !IsVisible || App.Exiting) return;
+                InvalidateVisual();
+                if (_rescueClock?.IsActive == true) return;
+                var rate = HaloBattery.Host.Surfaces.NativeAnimationClock.RefreshRateAt(0, 0).UsedHz;
+                _staleMs = Math.Max(25, (int)Math.Ceiling(1500 / rate));
+                _rescueClock ??= new(action => Dispatcher.BeginInvoke(DispatcherPriority.Render, action), RequestWidgetFrame);
+                _rescueStarted = Stopwatch.GetTimestamp();
+                _rescueFrames = 0;
+                _recovery.Begin(rate);
+                _rescueClock.Begin(rate);
+                _rescueClock.ScheduleNext();
+                if (Diag.Enabled)
+                    Diag.Write($"Widget wake: stale={Stopwatch.GetElapsedTime(frame).TotalMilliseconds:F1}ms " +
+                        $"dispatch={Stopwatch.GetElapsedTime(queued).TotalMilliseconds:F1}ms start={Native.IsStartMenuForeground()} target={rate:F0}Hz");
+            }
+            catch (System.ComponentModel.Win32Exception ex) { Diag.Write("Widget clock: " + ex.Message); }
+            finally { Volatile.Write(ref _wakeQueued, 0); }
+        }));
+    }
+
+    void RequestWidgetFrame()
+    {
+        if (!_watchPlaying || _frameWatch == null || _hiddenForFullscreen || !IsVisible || App.Exiting)
+        {
+            EndWidgetRecovery();
+            return;
+        }
+        // Request a real composition pass. OnRender is still the only code
+        // advancing the visualizer, fill, letter animation and taskbar motion.
+        long now = Stopwatch.GetTimestamp();
+        var action = _recovery.Tick(Stopwatch.GetElapsedTime(_rescueStarted, now).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(_lastFrameStamp, now).TotalMilliseconds, _rescueFrames);
+        if (action == FrameRecovery.Action.Stop) { EndWidgetRecovery(); return; }
+        if (action == FrameRecovery.Action.Request) InvalidateVisual();
+        if (!_polling && _sincePoll.ElapsedMilliseconds > 1200 &&
+            Stopwatch.GetElapsedTime(_lastRescuePoll).TotalMilliseconds > 1000)
+        {
+            _lastRescuePoll = Stopwatch.GetTimestamp();
+            _ = PollAsync();
+        }
+    }
+
+    void EndWidgetRecovery()
+    {
+        if (_rescueClock?.IsActive != true) return;
+        _rescueClock.Stop();
+        double elapsed = Stopwatch.GetElapsedTime(_rescueStarted).TotalSeconds;
+        if (Diag.Enabled && elapsed >= .2)
+            Diag.Write($"Widget recovered: {_rescueFrames} frames in {elapsed:F2}s mean={_rescueFrames/elapsed:F1}Hz " +
+                $"pollAge={_sincePoll.ElapsedMilliseconds}ms");
+    }
+
+    // CompositionTarget.Rendering itself keeps WPF producing frames, even
+    // with an unchanged visual tree. At rest only the slow tint wave and
+    // Explorer stacking need a heartbeat. Shell hooks remain live.
+    readonly DispatcherTimer _idleTick = new(DispatcherPriority.Render)
+        { Interval = TimeSpan.FromMilliseconds(33) };
+    long _motionUntil;
+
+    internal void WakeForMotion()
+    {
+        _motionUntil = Environment.TickCount64 + 1500;
+        if (!_idleTick.IsEnabled || _frameWatch == null || App.Exiting) return;
+        _idleTick.Stop();
+        _lastFrameStamp = 0;
+        _frameWatch.Change(250, 16);
+        CompositionTarget.Rendering += OnRender;
+        InvalidateVisual();
+    }
+
+    void IdleFrame(object? sender, EventArgs e)
+    {
+        if (!_idleTick.IsEnabled) return;
+        RenderWidget();
+    }
+
+    void OnRender(object? sender, EventArgs e)
+    {
+        if (!_watchPlaying && _frameWatch != null && Environment.TickCount64 >= _motionUntil &&
+            !_ringPressed && !_dragging && !_strip.Active && !_startStrip.Active &&
+            !LyricsFlyout.IsOpen && !MenuWindow.IsOpen && _tipWin?.IsShown != true)
+        {
+            EndWidgetRecovery();
+            CompositionTarget.Rendering -= OnRender;
+            _frameWatch.Change(Timeout.Infinite, Timeout.Infinite);
+            _idleTick.Start();
+            return;
+        }
+        long start = Stopwatch.GetTimestamp();
+        long previous = _lastFrameStamp;
+        Volatile.Write(ref _lastFrameStamp, start);
+        if (_rescueClock?.IsActive == true) _rescueFrames++;
+        if (!Diag.Enabled)
+        {
+            _lastGcPause = default;
+            RenderWidget();
+            return;
+        }
+        var pause = GC.GetTotalPauseDuration();
+        if (previous != 0)
+        {
+            double gap = Stopwatch.GetElapsedTime(previous, start).TotalMilliseconds;
+            if (gap >= 40)
+                Diag.Write($"Widget gap={gap:F1}ms previousDraw={_lastWidgetMs:F1}ms gc={(pause - _lastGcPause).TotalMilliseconds:F1}ms " +
+                    $"playing={_snap?.Playing} pollAge={_sincePoll.ElapsedMilliseconds}ms line={_shownIndex} " +
+                    $"flyout={LyricsFlyout.IsOpen} menu={MenuWindow.IsOpen} hidden={_hiddenForFullscreen}");
+        }
+        _lastGcPause = pause;
+        RenderWidget();
+        _lastWidgetMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
 
     /// <summary>Каждый кадр: смена строки + заливка пропетого.</summary>
-    void OnRender(object? sender, EventArgs e)
+    void RenderWidget()
     {
-        StepIcons();
-        AnimateRing();
+        AdvanceTaskList();
+        if (_tipWin is { IsShown: true } nativeTip)
+        {
+            if (!IsMouseOver || LyricsFlyout.IsOpen || _dragging ||
+                !Native.GetCursorPos(out var cursor) || !Native.GetWindowRect(_hwnd, out var r) ||
+                cursor.X < r.Left || cursor.X >= r.Right || cursor.Y < r.Top || cursor.Y >= r.Bottom)
+                HideTip();
+            else nativeTip.Advance();
+        }
+        using (new Diag.Timing("ring and Start")) AnimateRing();
         UpdateHitZone();
         // Панель с текстом открыта — строка на панели задач плавно прячется (кольцо остаётся)
         double textTarget = LyricsFlyout.IsOpen ? 0 : 1;
@@ -400,8 +559,13 @@ public partial class OverlayWindow : Window
         // Каждый кадр: не оказались ли под панелью задач. Проверка стоит микросекунды, зато если Windows
         // опустила нас (сворачивание окон, Win+D, клик по трею), возвращаемся уже в следующем кадре
         EnsureOnTop();
-        if (_titleGlow && _glowOn) UpdateGlow(1);
-        if (_lines == null || _snap == null || _track == null) return;
+        var fraction = RenderLyrics();
+        UpdateGlow(fraction ?? (_titleGlow && _glowOn ? 1d : null));
+    }
+
+    double? RenderLyrics()
+    {
+        if (_lines == null || _snap == null || _track == null) return null;
 
         if (!_snap.HasTimeline)
         {
@@ -410,7 +574,7 @@ public partial class OverlayWindow : Window
                 _shownIndex = NoTimelineIndex;
                 ShowTrackStatus(_track, SymNoTimeline, L.S("noTimeline"));
             }
-            return;
+            return null;
         }
 
         var pos = CurrentPosition();
@@ -448,9 +612,10 @@ public partial class OverlayWindow : Window
         {
             var fraction = Fraction(i, pos);
             SetFill(_active, fraction);
-            UpdateGlow(fraction);
             TryDissolve(i, pos);
+            return fraction;
         }
+        return null;
     }
 
     /// <summary>Строка-проигрыш: пустая или только из нот («♪», «♫»…).</summary>
@@ -557,6 +722,7 @@ public partial class OverlayWindow : Window
 
     void PrepareLine(TextBlock tb)
     {
+        tb.SizeChanged += SyncGradientWidth;
         tb.Opacity = 0;
         var tg = new TransformGroup();
         tg.Children.Add(new ScaleTransform(1, 1));
@@ -578,20 +744,28 @@ public partial class OverlayWindow : Window
         };
     }
 
+    static void SyncGradientWidth(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged && sender is TextBlock { Foreground: LinearGradientBrush brush })
+            LyricGradient.SetSpan(brush, e.NewSize.Width);
+    }
+
     static void SetFill(TextBlock tb, double p)
     {
         if (tb.Foreground is not LinearGradientBrush b) return;
         const double edge = 0.06;
         // Растягиваем диапазон, чтобы мягкий край полностью выходил за границы на 0 и 1
         double x = -edge + p * (1 + edge);
-        b.GradientStops[1].Offset = Math.Clamp(x, 0, 1);
-        b.GradientStops[2].Offset = Math.Clamp(x + edge, 0, 1);
+        var stops = b.GradientStops;
+        double lo = Math.Clamp(x, 0, 1), hi = Math.Clamp(x + edge, 0, 1);
+        if (stops[1].Offset != lo) stops[1].Offset = lo;
+        if (stops[2].Offset != hi) stops[2].Offset = hi;
     }
 
     // ---------------- Всплывающая подсказка ----------------
 
-    // Стандартная системная подсказка Windows (NativeTip): одна строка «Исполнитель — Название»,
-    // по центру над курсором, над панелью задач, с акрилом. Нет трека — нет подсказки
+    // Стандартная системная подсказка Windows (NativeTip): одна строка «Исполнитель - Название»,
+    // по центру над курсором, над панелью задач. Нет трека — нет подсказки
     NativeTip? _tipWin;
     string? _tipText;
     DispatcherTimer? _tipTimer;
@@ -600,8 +774,7 @@ public partial class OverlayWindow : Window
 
     void SetTrackTip()
     {
-        var t = _track;
-        _tipText = t == null ? null : string.IsNullOrWhiteSpace(t.Artist) ? t.Title : $"{t.Artist} — {t.Title}";
+        _tipText = _track?.DisplayName;
         if (string.IsNullOrWhiteSpace(_tipText)) HideTip();
         else if (_tipWin is { IsShown: true }) ShowTip(); // трек сменился, пока подсказка видна
     }
@@ -621,7 +794,7 @@ public partial class OverlayWindow : Window
     void ShowTip()
     {
         if (string.IsNullOrWhiteSpace(_tipText) || LyricsFlyout.IsOpen || _dragging || !IsMouseOver) { HideTip(); return; }
-        if (!Native.GetCursorPos(out var c) || Native.GetTaskbarRect() is not { } bar) return;
+        if (!Native.GetCursorPos(out var c) || Native.GetTaskbarRect() is not { } bar) { HideTip(); return; }
         var dpi = VisualTreeHelper.GetDpi(this);
         int bottom = bar.Top - (int)Math.Round(TipGap * dpi.DpiScaleY);
         // По центру над курсором (по горизонтали), по вертикали — всегда на одной высоте над панелью задач
@@ -717,70 +890,44 @@ public partial class OverlayWindow : Window
 
     void PrepareGlow()
     {
-        _glowBrush = NewGlowBrush();
-        // Два слоя: плотное свечение у самих букв и широкий мягкий ореол
-        GlowLine.Foreground = _glowBrush;
-        GlowLine.Effect = new BlurEffect { Radius = 5, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance };
-        GlowFar.Foreground = _glowBrush;
-        GlowFar.Effect = new BlurEffect { Radius = 16, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance };
+        GlowLine.Foreground = GlowFar.Foreground = _sungGlow.Text;
+        GlowLine.SizeChanged += SyncGradientWidth;
+        GlowLine.Effect = RingWashNear.Effect = _sungGlow.Near;
+        GlowFar.Effect = RingWashFar.Effect = _sungGlow.Far;
+        RingWashNear.Stroke = RingWashFar.Stroke = _sungGlow.Ring;
+        RingOutline.StrokeThickness = RingGlow.StrokeThickness = GlyphGlow.Stroke;
     }
 
     /// <summary>
     /// Каждый кадр: свечение повторяет заливку, а по нему медленно плывут переливы двух оттенков.
     /// </summary>
-    void UpdateGlow(double p)
+    void UpdateGlow(double? p)
     {
+        double opacity = _settings.Glow ? SungGlow.RingOpacity * GlyphGlow.HaloOpacity(_noteLevel, .45, _ringPress) : 0;
+        if (RingWashNear.Opacity != opacity) RingWashNear.Opacity = RingWashFar.Opacity = opacity;
         if (!_settings.Glow) return;
-        double lvl = GlowLevel;
-        if (GlowFar.Effect is BlurEffect far) far.Radius = 11 + 13 * lvl;
-        if (GlowLine.Effect is BlurEffect near) near.Radius = 4 + 4 * lvl;
-        PaintGlow(_glowBrush, p, lvl);
+        // Only the slow hue drift remains when the player is paused.
+        // Never throttle lyric fill, pointer feedback or taskbar tracking.
+        double time = _clock.Elapsed.TotalSeconds;
+        if (_snap?.Playing != true) time = Math.Floor(time * 30) / 30;
+        _sungGlow.Update(TextArea.Opacity > 0 ? p : null, time, GlowLevel);
     }
 
     /// <summary>Кисть для свечения (её раскрашивает PaintGlow). Нужна и строке на панели, и панели с текстом.</summary>
-    internal static LinearGradientBrush NewGlowBrush()
-    {
-        var b = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        for (int k = 0; k < GlowStops + 2; k++)
-            b.GradientStops.Add(new GradientStop(Colors.Transparent, k < GlowStops + 1 ? 0 : 1));
-        return b;
-    }
+    internal static LinearGradientBrush NewGlowBrush() => SungGlow.NewBrush();
 
     /// <summary>Уровень музыки для свечения 0…1: быстрая часть даёт вспышки на ударах, медленная — общий уровень.</summary>
-    internal double GlowLevel
-    {
-        get
-        {
-            double punch = Math.Clamp((_glowFast - _glowSlow) * 2.5, 0, 1);
-            return _settings.Visualizer ? Math.Clamp(0.15 + 0.55 * _glowFast + 0.6 * punch, 0, 1) : 0.6;
-        }
-    }
+    internal double GlowAttack => Math.Clamp((_glowFast - _glowSlow) * 2.5, 0, 1);
+    internal double GlowTime => _clock.Elapsed.TotalSeconds;
+    internal double GlowLevel => _settings.Visualizer
+        ? Math.Clamp(0.15 + 0.55 * _glowFast + 0.6 * GlowAttack, 0, 1) : 0.6;
 
     /// <summary>Сглаженный уровень музыки 0…1 — им «дышит» кольцо.</summary>
     internal double MusicLevel => _noteLevel;
 
     /// <summary>Свечение повторяет заливку (доля p), по нему плывут переливы двух оттенков, яркость дышит от музыки.</summary>
-    internal void PaintGlow(LinearGradientBrush brush, double p, double lvl)
-    {
-        const double edge = 0.06;
-        double x = Math.Clamp(-edge + p * (1 + edge), 0, 1);
-        double t = _clock.Elapsed.TotalSeconds;
-        var stops = brush.GradientStops;
-        double breath = 0.5 + 0.5 * lvl; // дыхание от музыки, как у ноты
-
-        for (int k = 0; k < GlowStops; k++)
-        {
-            double u = x * k / (GlowStops - 1);
-            double w = 0.5 + 0.5 * Math.Sin(2 * Math.PI * (u * 1.4 - t / 3.2)); // волна дрейфует вдоль строки
-            var c = Mix(_glowA, _glowB, w);
-            stops[k].Offset = u;
-            stops[k].Color = Color.FromArgb((byte)Math.Clamp((115 + 55 * w) * breath, 0, 255), c.R, c.G, c.B);
-        }
-        var last = stops[GlowStops - 1].Color;
-        stops[GlowStops].Offset = Math.Min(1, x + edge);
-        stops[GlowStops].Color = Color.FromArgb(0, last.R, last.G, last.B);
-        stops[GlowStops + 1].Color = Colors.Transparent;
-    }
+    internal void PaintGlow(LinearGradientBrush brush, double p, double lvl) =>
+        _sungGlow.Paint(brush, p, _clock.Elapsed.TotalSeconds, lvl);
 
     void SyncGlowFont(TextBlock tb)
     {
@@ -835,12 +982,8 @@ public partial class OverlayWindow : Window
         }
     }
 
-    static Color Mix(Color a, Color b, double k) => Color.FromArgb(
-        (byte)(a.A + (b.A - a.A) * k), (byte)(a.R + (b.R - a.R) * k),
-        (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
-
     /// <summary>Сдвиг оттенка по цветовому кругу, градусы.</summary>
-    static Color ShiftHue(Color c, double degrees)
+    internal static Color ShiftHue(Color c, double degrees)
     {
         double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
         double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), d = max - min;
@@ -880,6 +1023,10 @@ public partial class OverlayWindow : Window
         _glowFast += (level - _glowFast) * (level > _glowFast ? 0.5 : 0.1);
         _glowSlow += (level - _glowSlow) * 0.03;
         _ringFade += (1 - _ringFade) * 0.06;
+        // Stop sub-pixel tails from invalidating the entire WPF layer at idle.
+        if (_ringFade > .9999) _ringFade = 1;
+        if (level == 0 && _noteLevel < .0001 && _glowFast < .0001)
+            _noteLevel = _glowFast = 0;
 
         double s = _noteLevel;
         // Нажали на кольцо — оно быстро сжимается в залитую «жирную» точку, отпустили — пружинит обратно
@@ -887,59 +1034,42 @@ public partial class OverlayWindow : Window
         bool dot = _ringPressed || LyricsFlyout.IsOpen;
         _ringPress += ((dot ? 1 : 0) - _ringPress) * (dot ? 0.35 : 0.2);
         if (_ringPress < 0.002) _ringPress = 0;
+        if (_ringPress > .9999) _ringPress = 1;
         double pr = _ringPress;
-        Ring.Opacity = _ringFade * (0.45 + 0.40 * s + (0.55 - 0.40 * s) * pr);
-        if (Ring.RenderTransform is ScaleTransform rs) rs.ScaleX = rs.ScaleY = (1 + 0.12 * s) * (1 - 0.55 * pr);
-        if (Ring.Effect is DropShadowEffect rg) rg.BlurRadius = 4 + 6 * s;
+        if (Ring.Opacity != _ringFade) Ring.Opacity = _ringFade;
+        double ink = GlyphGlow.TaskbarInk(s, _lightBar);
+        if (RingOutline.Opacity != ink) RingOutline.Opacity = ink;
+        double scale = (1 + 0.12 * s) * (1 - 0.55 * pr);
+        if (RingScale.ScaleX != scale) RingScale.ScaleX = RingScale.ScaleY = scale;
+        var glow = GlyphGlow.At(s, _settings.Glow, GlowAttack);
+        double opacity = glow.Opacity * GlyphGlow.HaloOpacity(s, .45, pr);
+        if (RingGlow.Opacity != opacity) RingGlow.Opacity = opacity;
+        if (RingBlur.Radius != glow.Radius) RingBlur.Radius = glow.Radius;
         if (Math.Abs(_ringFill.Opacity - pr) > 0.002) _ringFill.Opacity = pr;
-        _start?.Animate(s); // своя кнопка «Пуск» дышит вместе с кольцом
-        UpdateStartCover(s);
+        // Keep press feedback and backdrop tracking active even with a static glyph.
+        AnimateStart();
     }
 
-    /// <summary>
-    /// Пока активна панель задач или открыт «Пуск», над встроенной кнопкой «Пуск» стоит её копия
-    /// «поверх всех» (иначе мелькала старая кнопка, см. StartButton._cover). В остальное время копия спрятана.
-    /// </summary>
-    void UpdateStartCover(double s)
+    void AnimateStart()
     {
-        var rect = _start?.VisibleRect;
-        // Пока копию держат нажатой — не прячем её, иначе клик потеряется
-        bool want = rect != null && (Native.IsTaskbarActive() || _startCover?.IsPressed == true);
-        if (want && _startCover == null)
-        {
-            var c = new StartButton(cover: true);
-            c.Closed += (_, _) => { if (_startCover == c) _startCover = null; };
-            c.ApplyTheme(_ringColor, _lightBar);
-            _startCover = c;
-            c.Show();
-        }
-        if (_start != null) _start.Twin = _startCover; // общее нажатие у кнопки и её копии
-        if (_startCover is not { } cover) return;
-        cover.Twin = _start;
-        if (want && _start is { } sb) cover.Follow(rect, sb.PlateColor, sb.PlateShown);
-        else cover.Follow(null, default, false);
-        cover.Animate(s);
+        bool reactive = _settings.StartButtonReactsToSound && _settings.Visualizer;
+        _start?.Animate(reactive ? _noteLevel : 0, _settings.Glow, reactive ? GlowAttack : 0,
+            reactive ? GlowLevel : .15, reactive && _snap?.Playing == true ? GlowTime : 0);
     }
 
-    /// <summary>Своя кнопка «Пуск»: создаём или убираем по настройке. Только когда виджет встроен в панель.</summary>
     void UpdateStartButton()
     {
         bool want = _settings.StartButton && _embedded && !App.Exiting;
         if (want && _start == null)
         {
-            var sb = new StartButton();
-            sb.Closed += (_, _) => { if (_start == sb) _start = null; };
-            sb.ApplyTheme(_ringColor, _lightBar);
-            _start = sb;
-            sb.Show();
+            _start = new StartButton(Native.GetParent(_hwnd), _sungGlow, WakeForMotion);
+            _start.ApplyTheme(_sung, _lightBar);
+            RequestLayout();
         }
         else if (!want && _start != null)
         {
-            var sb = _start;
+            _start.Dispose();
             _start = null;
-            sb.Close();
-            _startCover?.Close();
-            _startCover = null;
         }
     }
 
@@ -950,6 +1080,13 @@ public partial class OverlayWindow : Window
         UpdateStartButton();
     }
 
+    void ToggleStartButtonSound()
+    {
+        _settings.StartButtonReactsToSound = !_settings.StartButtonReactsToSound;
+        _settings.Save();
+        AnimateStart();
+    }
+
     /// <summary>
     /// Меню и перетаскивание работают не по всей ширине: есть строка — в правой половине (ближе к кольцу),
     /// нет строки — только на самом кольце. В остальном месте клики проходят на панель задач.
@@ -957,7 +1094,8 @@ public partial class OverlayWindow : Window
     void UpdateHitZone()
     {
         bool hasText = !_activeHidden && !string.IsNullOrEmpty(_active.Text) && !LyricsFlyout.IsOpen;
-        double w = hasText ? Stage.ActualWidth / 2 : RingColumn.ActualWidth;
+        double ringWidth = _settings.DockToLeft ? LeadingColumn.ActualWidth : RingColumn.ActualWidth;
+        double w = Math.Max(hasText ? Stage.ActualWidth / 2 : 0, ringWidth);
         if (w > 0 && Math.Abs(HitZone.Width - w) > 0.5) HitZone.Width = w;
     }
 
@@ -1010,13 +1148,12 @@ public partial class OverlayWindow : Window
         _settings.Save();
     }
 
-    /// <summary>Размытие строки, пока буквы появляются — одинаковое для всех стилей (как у «всплывают под углом»).</summary>
+    /// <summary>Начальное размытие строки для обоих стилей появления букв.</summary>
     internal double LetterBlurNow => LetterBlur;
 
     // Параметры: откуда буква выплывает и как быстро идёт волна
     internal const double LetterBlur = 12;        // размытие строки, пока буквы всплывают
     internal static readonly TimeSpan LetterBlurDuration = TimeSpan.FromMilliseconds(560); // и на панели задач, и в панели с текстом
-    const double LetterAngle = -16;      // наклон в начале, градусы
     const double LetterDx = -3, LetterDy = 8;
     static readonly TimeSpan LetterDuration = TimeSpan.FromMilliseconds(460);
     static readonly TimeSpan LetterFade = TimeSpan.FromMilliseconds(280);
@@ -1029,54 +1166,31 @@ public partial class OverlayWindow : Window
     static readonly TimeSpan RiseFade = TimeSpan.FromMilliseconds(220);
 
     /// <summary>
-    /// Каждая буква новой строки выплывает снизу под углом, проявляется и встаёт на место с лёгкой «пружинкой».
+    /// Буквы выплывают снизу с лёгкой «пружинкой», сохраняя вертикальное положение.
     /// Пока буква летит, у неё свой цвет; когда встала — эффект снимается и работает обычная заливка пропетого.
     /// </summary>
-    internal void AnimateLetters(TextBlock tb, Color? letterColor = null)
+    internal void AnimateLetters(TextBlock tb, Color? letterColor = null, double initialOpacity = 0)
     {
         var text = tb.Text;
         var effects = new TextEffectCollection();
         tb.TextEffects = effects;
         if (string.IsNullOrEmpty(text)) return;
-        if (_settings.LetterStyle == "rise") { RiseLetters(tb, text, effects, letterColor ?? _dim); return; }
-
-        var typeface = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
-        double ppd = VisualTreeHelper.GetDpi(tb).PixelsPerDip; // DPI того окна, где строка (панель может быть на другом мониторе)
-        var ft = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            typeface, tb.FontSize, Brushes.White, null, TextFormattingMode.Ideal, ppd);
-        // Строка в несколько строчек (панель с текстом) — буквы считаем с тем же переносом и выравниванием
-        if (tb.TextWrapping != TextWrapping.NoWrap && tb.ActualWidth > 0)
-        {
-            // ActualWidth — ширина самой длинной строчки, округлённая до пикселя (UseLayoutRounding) и порой
-            // на долю пикселя меньше настоящей. Тогда здесь последнее слово этой строчки переносилось вниз,
-            // центр поворота его букв оказывался не там — и они выплывали с другой стороны.
-            // Запас в 1 px переноса не меняет: следующее слово всё равно не влезет (пробел + буква шире)
-            double wrap = tb.ActualWidth + 1;
-            if (!double.IsInfinity(tb.MaxWidth)) wrap = Math.Min(wrap, tb.MaxWidth);
-            ft.MaxTextWidth = wrap;
-            ft.TextAlignment = tb.TextAlignment;
-        }
+        var color = letterColor ?? _dim;
+        var initial = Color.FromArgb((byte)Math.Round(color.A * initialOpacity), color.R, color.G, color.B);
+        if (_settings.LetterStyle == "rise") { RiseLetters(tb, text, effects, color, initial); return; }
 
         int visible = text.Count(c => !char.IsWhiteSpace(c) && !char.IsLowSurrogate(c));
         double step = Math.Min(0.035, 0.5 / Math.Max(1, visible)); // вся волна — не дольше ~0,5 с
-        var color = letterColor ?? _dim;
         int order = 0;
 
         for (int i = 0; i < text.Length; i++)
         {
             if (char.IsWhiteSpace(text[i]) || char.IsLowSurrogate(text[i])) continue;
             int count = char.IsHighSurrogate(text[i]) && i + 1 < text.Length ? 2 : 1;
-            var bounds = ft.BuildHighlightGeometry(new Point(0, 0), i, count)?.Bounds ?? Rect.Empty;
-            if (bounds.IsEmpty) continue;
-
-            var rotate = new RotateTransform(LetterAngle, bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
             var move = new TranslateTransform(LetterDx, LetterDy);
-            var group = new TransformGroup();
-            group.Children.Add(rotate);
-            group.Children.Add(move);
-            var brush = new SolidColorBrush(Color.FromArgb(0, color.R, color.G, color.B));
+            var brush = new SolidColorBrush(initial);
 
-            var fx = new TextEffect { PositionStart = i, PositionCount = count, Transform = group, Foreground = brush };
+            var fx = new TextEffect { PositionStart = i, PositionCount = count, Transform = move, Foreground = brush };
             effects.Add(fx);
 
             var begin = TimeSpan.FromSeconds(0.06 + order++ * step);
@@ -1085,7 +1199,6 @@ public partial class OverlayWindow : Window
 
             var last = To0();
             last.Completed += (_, _) => effects.Remove(fx); // буква на месте — дальше обычная заливка
-            rotate.BeginAnimation(RotateTransform.AngleProperty, To0());
             move.BeginAnimation(TranslateTransform.XProperty, To0());
             move.BeginAnimation(TranslateTransform.YProperty, last);
             brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(color, LetterFade) { BeginTime = begin });
@@ -1096,7 +1209,7 @@ public partial class OverlayWindow : Window
     /// Буквы строки поднимаются снизу волной, слева направо: каждая проявляется и встаёт на место с лёгкой пружинкой.
     /// Положение букв не нужно — сдвиг одинаковый для всех, поэтому перенос строк тут ни на что не влияет.
     /// </summary>
-    void RiseLetters(TextBlock tb, string text, TextEffectCollection effects, Color color)
+    void RiseLetters(TextBlock tb, string text, TextEffectCollection effects, Color color, Color initial)
     {
         int visible = text.Count(c => !char.IsWhiteSpace(c) && !char.IsLowSurrogate(c));
         double step = Math.Min(RiseStep, RiseWave / Math.Max(1, visible));
@@ -1109,7 +1222,7 @@ public partial class OverlayWindow : Window
             int count = char.IsHighSurrogate(text[i]) && i + 1 < text.Length ? 2 : 1;
 
             var move = new TranslateTransform(0, dy);
-            var brush = new SolidColorBrush(Color.FromArgb(0, color.R, color.G, color.B));
+            var brush = new SolidColorBrush(initial);
             var fx = new TextEffect { PositionStart = i, PositionCount = count, Transform = move, Foreground = brush };
             effects.Add(fx);
 
@@ -1140,20 +1253,16 @@ public partial class OverlayWindow : Window
         _dim = Color.FromArgb(0x58, _hi.R, _hi.G, _hi.B);
         _glow = light ? Colors.White : Colors.Black;
         // Два соседних оттенка акцентного цвета — между ними и переливается свечение
-        var baseGlow = light ? Theme.Accent : Mix(Theme.Accent, Colors.White, 0.45);
+        var baseGlow = light ? Theme.Accent : SungGlow.Mix(Theme.Accent, Colors.White, 0.45);
         _sung = _settings.AccentSung ? baseGlow : _hi; // тот же цвет, что у свечения и визуализатора
-        _glowA = baseGlow;
-        _glowB = ShiftHue(baseGlow, 45);
-        Ring.Stroke = new SolidColorBrush(baseGlow);
-        _ringColor = baseGlow;
+        _sungGlow.Accent = baseGlow;
+        _sungGlow.Secondary = ShiftHue(baseGlow, 45);
+        RingOutline.Stroke = new SolidColorBrush(_sung);
+        RingGlow.Stroke = new SolidColorBrush(_sung);
         _lightBar = light;
-        _start?.ApplyTheme(baseGlow, light);
-        _startCover?.ApplyTheme(baseGlow, light);
-        _ringFill.Color = baseGlow; // заливка для «точки» при нажатии
-        Ring.Fill = _ringFill;
-        if (Ring.RenderTransform is not ScaleTransform) Ring.RenderTransform = new ScaleTransform(1, 1);
-        if (Ring.Effect is DropShadowEffect ringGlow) ringGlow.Color = baseGlow;
-        else Ring.Effect = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 5, Opacity = 0.8, Color = baseGlow, RenderingBias = RenderingBias.Performance };
+        _start?.ApplyTheme(_sung, light);
+        _ringFill.Color = _sung;
+        RingOutline.Fill = _ringFill;
 
         foreach (var tb in new[] { LineA, LineB })
         {
@@ -1258,31 +1367,33 @@ public partial class OverlayWindow : Window
     /// <summary>Ставит окно на панель задач. Возвращает фактический X (в физических пикселях).</summary>
     int? PlaceWindow(int? desiredX = null)
     {
+        using var timing = new Diag.Timing("place widget");
         if (_hwnd == IntPtr.Zero) return null;
         if (Native.GetTaskbarRect() is not { } tb) return null;
 
-        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double scale = (_bar?.Dpi ?? HaloBattery.Host.Surfaces.NativeSurfaceInterop.DpiAt(tb.Left, tb.Top)) / 96d;
         bool horizontal = tb.Width >= tb.Height;
 
         int w, h, x, y;
         if (horizontal)
         {
-            w = Math.Min((int)Math.Round(_settings.Width * scale), tb.Width);
             h = tb.Height;
-            // Прижаты к трею: правый край строки — у левой границы трея, с небольшим отступом
-            int? docked = _settings.DockToTray && _trayLeft is int tl && tl > tb.Left + w && tl <= tb.Right
-                ? tl - w
-                : null;
-            int slot = _trayButton;
-            // Прижаты слева к значкам: правый край — у кнопки «Пуск» Windows (там, где она сейчас на экране)
-            if (docked == null && IconsDock && _iconsShown is double il && (int)Math.Round(il) - w >= tb.Left)
-            {
-                docked = (int)Math.Round(il) - w;
-                slot = _iconsSlot;
-            }
-            x = desiredX ?? docked ?? _settings.X ?? tb.Left + (int)(12 * scale);
-            ApplyDockPadding(docked != null && desiredX == null, scale, slot);
-            x = Math.Max(tb.Left, Math.Min(x, tb.Right - w));
+            var anchor = _settings.DockToFirstIcon ? _firstRect : _startRect;
+            int? edge = _settings.DockToTray ? _trayLeft : IconsDock ? anchor?.Left : null;
+            int slot = _settings.DockToTray ? _trayButton : anchor?.Width ?? 0;
+            int? occupied = _settings.DockToTray ? _lastRight :
+                _settings.DockToFirstIcon ? _startRect?.Right : null;
+            if (_settings.OffsetXDip == null && _settings.X is int legacy)
+                _settings.OffsetXDip = (legacy - tb.Left) / scale;
+            int? manual = _settings.OffsetXDip is double dip ? tb.Left + (int)Math.Round(dip * scale) : null;
+            var layout = _settings.DockToLeft
+                ? TaskbarLayout.MeasureLeft(tb.Left, _trayLeft is int tray && tray > tb.Left ? Math.Min(tray, tb.Right) : tb.Right,
+                    scale, _settings.Width, LayoutStart is { } start ? new(start.Left, start.Right) : null, _leftSlots)
+                : TaskbarLayout.Measure(tb.Left, tb.Right, scale, _settings.Width, edge, occupied, slot, manual, desiredX);
+            w = layout.Width;
+            x = layout.X;
+            if (_settings.DockToLeft) slot = Math.Min(w, TaskbarLayout.LeftSlot(scale));
+            ApplyDockPadding(layout.Docked, scale, slot);
             y = tb.Top;
         }
         else
@@ -1294,6 +1405,11 @@ public partial class OverlayWindow : Window
             y = tb.Bottom - h;
         }
 
+        // The one-second health check must not ask Explorer to reposition
+        // the embedded HWND when its physical bounds are already correct.
+        if (_embedded && Native.GetWindowRect(_hwnd, out var currentBounds) &&
+            currentBounds.Left == x && currentBounds.Top == y && currentBounds.Width == w && currentBounds.Height == h)
+            return x;
         if (_embedded && Native.GetParent(_hwnd) is var parent && parent != IntPtr.Zero)
         {
             // Внутри панели задач координаты считаются от её левого верхнего угла;
@@ -1315,7 +1431,6 @@ public partial class OverlayWindow : Window
     }
 
     // ---- Журнал диагностики (Diag): запоминаем прошлые значения, чтобы писать только изменения ----
-    int? _dbgTray;
     int _dbgX = int.MinValue;
     Native.RECT _dbgTb;
 
@@ -1339,7 +1454,7 @@ public partial class OverlayWindow : Window
         Diag.SetEnabled(_settings.Diagnostics);
         if (_settings.Diagnostics)
         {
-            _dbgTray = null; _dbgX = int.MinValue; // записать текущее положение заново
+            _dbgX = int.MinValue; // записать текущее положение заново
             DiagState("State");
             if (_track is { } t) Diag.Write($"Track: \"{t.Artist}\" — \"{t.Title}\", album \"{t.Album}\", {t.Duration:m\\:ss}, player {t.Source}, lyrics source {(_source == "" ? "none" : _source)}");
         }
@@ -1393,6 +1508,14 @@ public partial class OverlayWindow : Window
     /// </summary>
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg is 0x02E0 or 0x02E3 or 0x007E or 0x001A) // DPI, after parent, display, settings
+            RequestLayout(reset: true);
+        if (msg == 0x007B) // WM_CONTEXTMENU, including accessibility clients
+        {
+            handled = true;
+            ShowMenu();
+            return 0;
+        }
         if (msg != Native.WM_WINDOWPOSCHANGING || _embedded || _hiddenForFullscreen || lParam == IntPtr.Zero) return IntPtr.Zero;
         var pos = System.Runtime.InteropServices.Marshal.PtrToStructure<Native.WINDOWPOS>(lParam);
         if ((pos.flags & Native.SWP_NOZORDER) != 0) return IntPtr.Zero;
@@ -1446,7 +1569,11 @@ public partial class OverlayWindow : Window
                 _embedFails = 0;
                 _embedded = true;
                 Native.RaiseChild(_hwnd);
-                if (recovered) UpdateStartButton(); // своя кнопка «Пуск» живёт только во встроенном режиме
+                if (recovered)
+                {
+                    UpdateStartButton();
+                    Dispatcher.BeginInvoke(new Action(() => App.Rebind()));
+                }
                 return;
             }
             // Не вышло (например, панель задач только что пересоздана) — пока работаем отдельным окном,
@@ -1477,13 +1604,21 @@ public partial class OverlayWindow : Window
 
     // ---------------- Перетаскивание вдоль панели ----------------
 
+    bool _ringClosesFlyout;
+    bool _dragMoved;
+
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
+        WakeForMotion();
         HideTip();
         MenuWindow.CloseOpen();
         _ringClick = IsOverRing(e);
+        // Deactivation can retire the panel while the mouse is still held.
+        // Remember this press instead of blocking subsequent clicks for 400 ms.
+        _ringClosesFlyout = _ringClick && LyricsFlyout.IsOpen;
         _ringPressed = _ringClick;
+        _dragMoved = false;
         if (Native.GetCursorPos(out var c)) _clickStartX = c.X;
         if (_settings.Locked) return;
         if (!Native.GetCursorPos(out var p) || !Native.GetWindowRect(_hwnd, out var r)) return;
@@ -1496,7 +1631,9 @@ public partial class OverlayWindow : Window
     protected override void OnMouseEnter(MouseEventArgs e)
     {
         base.OnMouseEnter(e);
+        WakeForMotion();
         StartTipTimer();
+        LyricsFlyout.PrepareSoon(this);
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
@@ -1510,16 +1647,23 @@ public partial class OverlayWindow : Window
     {
         base.OnMouseMove(e);
         if (!_dragging || !Native.GetCursorPos(out var p)) return;
-        if (_settings.DockToTray || IconsDock)
+        if (!_dragMoved && Math.Abs(p.X - _dragStartCursorX) < 4) return;
+        _dragMoved = true;
+        if (_settings.DockToTray || IconsDock || _settings.DockToLeft)
         {
             if (Math.Abs(p.X - _dragStartCursorX) < 4) return; // просто клик — не отцепляем
             _settings.DockToTray = false; // потащили мышью — отцепляемся от трея и от значков
             _settings.DockToIcons = false;
             _settings.DockToFirstIcon = false;
+            _settings.DockToLeft = false;
             _settings.Save();
         }
         var x = PlaceWindow(_dragStartWindowX + (p.X - _dragStartCursorX));
-        if (x != null) _settings.X = x;
+        if (x is int actual && Native.GetTaskbarRect() is { } bar)
+        {
+            _settings.X = actual;
+            _settings.OffsetXDip = (actual - bar.Left) / VisualTreeHelper.GetDpi(this).DpiScaleX;
+        }
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -1533,22 +1677,63 @@ public partial class OverlayWindow : Window
         {
             _dragging = false;
             ReleaseMouseCapture();
-            _settings.Save();
+            if (_dragMoved) _settings.Save();
         }
-        if (ringClick) ToggleFlyout();
+        if (ringClick)
+        {
+            if (_ringClosesFlyout) LyricsFlyout.CloseOpen();
+            else ToggleFlyout();
+        }
     }
 
     // ---------------- Меню ----------------
+
+    bool _rightClosesMenu;
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        // The outside-click observer may already have started the exit
+        // before WPF receives this press. Its release must not reopen it.
+        _rightClosesMenu = MenuWindow.IsPresented;
+    }
 
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonUp(e);
         e.Handled = true;
         HideTip();
-        MenuWindow.ShowAtCursor(BuildMenu());
+        if (_rightClosesMenu || MenuWindow.IsOpen) MenuWindow.CloseOpen();
+        else ShowMenu();
+        _rightClosesMenu = false;
     }
 
-    List<MenuEntry> BuildMenu()
+    internal void RunCommand(string action)
+    {
+        Diag.Write("Command " + action);
+        switch (action)
+        {
+            case "--settings": ShowSettings(); break;
+            case "--menu": if (MenuWindow.IsOpen) MenuWindow.CloseOpen(); else ShowMenu(); break;
+            case "--flyout": ToggleFlyout(); break;
+            case "--exit": App.Quit(); break;
+            case "--rebind": App.Rebind(manual: true); break;
+            case "--rescue": Rescue(); break;
+        }
+    }
+
+    internal void ShowSettings()
+    {
+        MenuWindow.CloseOpen();
+        SettingsHost.Open(BuildSettingsMenu);
+    }
+
+    void ShowMenu() => MenuWindow.ShowAtCursor(MenuWindow.QuickActions(
+        _track != null, ShowSettings, ReloadLyrics, Shift, App.Quit));
+
+    void ReloadLyrics() => OnTrackChanged(force: true);
+
+    List<MenuEntry> BuildSettingsMenu()
     {
         static MenuEntry Item(string key, Action action, bool check = false) => new() { Header = L.S(key), Action = action, Checked = check };
         static MenuEntry Label(string key) => new() { Header = L.S(key), Enabled = false };
@@ -1561,14 +1746,9 @@ public partial class OverlayWindow : Window
                 Action = () => { _settings.LineLeadMs = ms; _settings.Save(); } });
         }
 
-        var sync = new List<MenuEntry>
-        {
-            Item("late", () => Shift(+500)),
-            Item("early", () => Shift(-500)),
-            Item("resetOffset", () => Shift(0)),
-            MenuEntry.Separator,
-            Label("ahead"),
-        };
+        var sync = MenuWindow.TrackSync(Shift);
+        sync.Add(MenuEntry.Separator);
+        sync.Add(Label("ahead"));
         sync.AddRange(ahead);
 
         // Шаг «−/+» прямо в строке меню: меню не закрывается, можно нажимать несколько раз подряд (и крутить колесо)
@@ -1595,7 +1775,9 @@ public partial class OverlayWindow : Window
 
         var place = new List<MenuEntry>
         {
-            Item("dockTray", ToggleDock, _settings.DockToTray),
+            Item("dockTray", () => SetDock("dockTray"), _settings.DockToTray),
+            Item("dockLeft", () => SetDock("dockLeft"), _settings.DockToLeft),
+            Item("dockManual", () => SetDock("dockManual"), !_settings.DockToTray && !IconsDock && !_settings.DockToLeft),
             Item("lock", ToggleLock, _settings.Locked),
             MenuEntry.Separator,
             Stepper("width", () => _settings.Width.ToString("0", L.Culture), () => Resize(-20), () => Resize(+20)),
@@ -1610,8 +1792,8 @@ public partial class OverlayWindow : Window
         // Windows 10: «Пуск» всегда у левого края — слева от значков места нет, пункт не показываем
         if (Native.WindowsBuild >= 22000)
         {
-            place.Insert(1, Item("dockIcons", () => ToggleDockIcons(false), _settings.DockToIcons));
-            place.Insert(2, Item("dockFirstIcon", () => ToggleDockIcons(true), _settings.DockToFirstIcon));
+            place.Insert(1, Item("dockIcons", () => SetDock("dockIcons"), _settings.DockToIcons));
+            place.Insert(2, Item("dockFirstIcon", () => SetDock("dockFirstIcon"), _settings.DockToFirstIcon));
         }
 
         var theme = new List<MenuEntry>
@@ -1624,7 +1806,7 @@ public partial class OverlayWindow : Window
 
         var lyrics = new List<MenuEntry>
         {
-            Item("reload", () => OnTrackChanged(force: true)),
+            Item("reload", ReloadLyrics),
             Item("openLrc", OpenLyricsFolder),
             MenuEntry.Separator,
             Stepper("flyoutReturn", () => L.F("seconds", _settings.FlyoutReturnSec), () => SetFlyoutReturn(-0.5), () => SetFlyoutReturn(+0.5)),
@@ -1661,6 +1843,7 @@ public partial class OverlayWindow : Window
             new() { Header = L.S("updates"), Children = updates },
             MenuEntry.Separator,
             Item("startButton", ToggleStartButton, _settings.StartButton),
+            Item("startButtonSound", ToggleStartButtonSound, _settings.StartButtonReactsToSound),
             Item("autostart", () => Autostart.Set(!Autostart.IsEnabled), Autostart.IsEnabled),
             MenuEntry.Separator,
             Item("exit", App.Quit),
@@ -1731,137 +1914,33 @@ public partial class OverlayWindow : Window
     {
         // Прижаты к трею или к значкам: колонка кольца шириной со значок рядом — кольцо стоит как ещё один значок
         double column = docked && slot > 0 ? slot / scale : 24;
-        if (RingColumn.Width.Value != column) RingColumn.Width = new GridLength(column);
-        var p = new Thickness(10, 0, docked ? 0 : 6, 0);
+        bool leading = _settings.DockToLeft;
+        if (Grid.GetColumn(Ring) != (leading ? 0 : 2))
+        {
+            Grid.SetColumn(Ring, leading ? 0 : 2);
+            // The ring is centred in the left slot. Its two halves already
+            // provide equal spacing from the screen edge and the text.
+            TextArea.Margin = leading ? new Thickness(0) : new Thickness(0, 0, 6, 0);
+            HitZone.HorizontalAlignment = leading ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        }
+        if (LeadingColumn.Width.Value != (leading ? column : 0)) LeadingColumn.Width = new(leading ? column : 0);
+        if (RingColumn.Width.Value != (leading ? 0 : column)) RingColumn.Width = new(leading ? 0 : column);
+        var p = leading ? new Thickness(0, 0, 10, 0) : new Thickness(10, 0, docked ? 0 : 6, 0);
         if (Root.Padding != p) Root.Padding = p;
     }
 
-    void ToggleDock()
+    void SetDock(string mode)
     {
-        _settings.DockToTray = !_settings.DockToTray;
-        if (_settings.DockToTray) { _settings.DockToIcons = false; _settings.DockToFirstIcon = false; }
+        _settings.DockToLeft = mode == "dockLeft";
+        _settings.DockToTray = mode == "dockTray";
+        _settings.DockToIcons = mode == "dockIcons";
+        _settings.DockToFirstIcon = mode == "dockFirstIcon";
         _settings.Save();
-        _trayLeft = null;
-        if (_settings.DockToTray) RefreshTray();
-        else PlaceWindow();
-    }
-
-    /// <param name="firstIcon">false — «Прижать слева к значкам» (к «Пуску»), true — «к первому значку».</param>
-    void ToggleDockIcons(bool firstIcon)
-    {
-        bool on = !(firstIcon ? _settings.DockToFirstIcon : _settings.DockToIcons);
-        _settings.DockToIcons = on && !firstIcon;
-        _settings.DockToFirstIcon = on && firstIcon;
-        if (on) _settings.DockToTray = false;
-        _settings.Save();
-        _iconsLeft = null;
-        _iconsShown = null;
-        if (on) RefreshIcons();
+        _nextSlotRead = _nextTrayRead = 0;
+        _strip.Reset();
+        _generation++;
+        RequestLayout();
         PlaceWindow();
-    }
-
-    /// <summary>
-    /// 10 раз в секунду в фоне узнаём, где кнопка «Пуск» Windows (начало ряда значков). Когда приложение
-    /// открывается, значки съезжают влево почти сразу — едем сразу. Когда закрывается, Windows сообщает
-    /// новое место заранее, а значки трогаются только через ~0,4 с: если поехать вправо сразу, строка
-    /// наехала бы на ещё стоящую кнопку «Пуск». Поэтому вправо едем с задержкой.
-    /// </summary>
-    void RefreshIcons()
-    {
-        if (!IconsDock || _iconsBusy) return;
-        _iconsBusy = true;
-        bool first = _settings.DockToFirstIcon;
-        Task.Run(() => first ? IconsLocator.FindFirstIcon() : IconsLocator.FindStart()).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
-        {
-            _iconsBusy = false;
-            if (t.Status != TaskStatus.RanToCompletion || t.Result is not { } r || !IconsDock || first != _settings.DockToFirstIcon) return;
-            _iconsSlot = r.Width;
-            if (r.Left == _iconsLeft) return;
-            long now = Environment.TickCount64;
-            if (_iconsShown is not double shown)
-            {
-                // Первый раз — сразу на место (и показываемся, если прятались при запуске)
-                _iconsLeft = r.Left;
-                _iconsShown = r.Left;
-                if (!_dragging) PlaceWindow();
-                Reveal();
-                return;
-            }
-            // Сдвиг вправо (приложение закрылось): ждём, пока значки тронутся. Ожидание не продлеваем,
-            // если Windows за время сдвига сообщает место несколько раз
-            if (r.Left > shown && _iconsHoldUntil <= now && (_iconsLeft ?? 0) <= shown + 0.5) _iconsHoldUntil = now + 400;
-            Diag.Write($"Icons: start button at {r.Left} (was {_iconsLeft}), widget edge {shown:0}");
-            _iconsLeft = r.Left;
-        })));
-    }
-
-    /// <summary>Каждый кадр: правый край виджета плавно едет за кнопкой «Пуск» (~0,2 с, мягко в конце).</summary>
-    void StepIcons()
-    {
-        if (!IconsDock || _dragging || _iconsLeft is not int target || _iconsShown is not double shown) return;
-        if (Math.Abs(target - shown) < 0.5) { if (shown != target) { _iconsShown = target; PlaceWindow(); } return; }
-        if (target > shown && Environment.TickCount64 < _iconsHoldUntil) return;
-        _iconsShown = shown + (target - shown) * 0.22;
-        PlaceWindow();
-    }
-
-    /// <summary>Раз в секунду в фоне ищем границу трея; если она сдвинулась — переставляем строку.</summary>
-    void RefreshTray()
-    {
-        if (!_settings.DockToTray || _trayBusy) return;
-        _trayBusy = true;
-        Task.Run(TrayLocator.FindTray).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
-        {
-            _trayBusy = false;
-            if (t.Status != TaskStatus.RanToCompletion || t.Result is not { } tray) return;
-            if (Diag.Enabled && tray.Left != _dbgTray)
-            {
-                _dbgTray = tray.Left;
-                Diag.Write($"Tray read {tray.Left} (btn {tray.Button}), accepted {_trayLeft}, fg {Native.ForegroundInfo()}, shell {Native.IsShellOverlayForeground()}, cursorOverTray {CursorOverTray(tray.Left)}");
-            }
-            if (tray.Button == _trayButton) _buttonOddHits = 0; // стрелка обычной ширины — счётчик заново
-            if (tray.Left == _trayLeft && tray.Button == _trayButton) return;
-
-            // Граница «дрожит» на 1–2 пикселя: при открытом «Пуске»/поиске Windows не отдаёт кнопку-стрелку
-            // и край берётся от общего контейнера трея (на 1 px правее), а дробные координаты округляются
-            // то вверх, то вниз. Настоящий новый или исчезнувший значок сдвигает трей на десятки пикселей,
-            // поэтому такие мелкие изменения не считаем сдвигом.
-            // Стрелка «скрытые значки» при наведении и нажатии раздувается (40 → 57 → 71 px) и сдвигает
-            // левый край трея влево — из-за этого виджет уезжал влево всё дальше при каждом клике.
-            // Пока ширина стрелки не такая, как обычно, или открыто окно скрытых значков, — не двигаемся.
-            // (Если другая ширина держится ~4 с подряд — например, сменился масштаб экрана, — принимаем её.)
-            if (_trayLeft != null && _trayButton > 0 && tray.Button > 0 && tray.Button != _trayButton && ++_buttonOddHits < 10) return;
-            _buttonOddHits = 0;
-            if (_trayLeft != null && Native.IsTrayOverflowForeground()) return;
-
-            if (_trayLeft is int cur && Math.Abs(tray.Left - cur) <= 2)
-            {
-                if (_trayButton == 0 && tray.Button > 0) { _trayButton = tray.Button; if (!_dragging) PlaceWindow(); }
-                return;
-            }
-
-            // Пока мышь над треем, Windows перестраивает его (подсветка, стрелка «скрытые значки»,
-            // всплывающие окна) — из-за этого кольцо скакало, поэтому в это время границу не трогаем.
-            // В остальное время значок появился или исчез — сдвигаемся сразу.
-            if (_trayLeft != null && CursorOverTray(Math.Min(tray.Left, _trayLeft.Value))) return;
-            // Трей «сузился», пока активна панель задач, её меню, «Пуск», Win+Tab и т. п., — скорее всего,
-            // Windows просто перестраивает трей (из-за этого виджет съезжал вправо). Ждём, пока это закроется.
-            // Если трей стал шире (новый значок) — сдвигаемся сразу, чтобы не перекрыть его.
-            // (Скачки на 1 px после «Пуска» отсекаются выше, поэтому исчезнувший значок принимаем сразу.)
-            if (_trayLeft != null && tray.Left > _trayLeft.Value && Native.IsShellOverlayForeground()) return;
-            if (Diag.Enabled) Diag.Write($"Tray accepted {tray.Left} (was {_trayLeft}), fg {Native.ForegroundInfo()}");
-            _trayLeft = tray.Left;
-            if (tray.Button > 0 || _trayButton == 0) _trayButton = tray.Button; // стрелку не нашли — помним прежнюю ширину
-            if (!_dragging) PlaceWindow();
-            Reveal(); // граница трея известна и виджет уже на месте — показываемся
-        })));
-    }
-
-    /// <summary>Курсор над правой частью панели задач (трей и немного левее).</summary>
-    static bool CursorOverTray(int trayLeft)
-    {
-        if (!Native.GetCursorPos(out var p) || Native.GetTaskbarRect() is not { } tb) return false;
-        return p.Y >= tb.Top && p.Y <= tb.Bottom && p.X >= trayLeft - 60 && p.X <= tb.Right;
     }
 
     void ToggleLock()

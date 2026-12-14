@@ -1,0 +1,16 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="4.151.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.151.1" />
+    <PackageReference Include="HarfBuzzSharp" Version="14.4.0" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Win32" Version="14.4.0" />
+
+    <!-- Match HaloBattery's acrylic grain without bringing WinUI XAML targets
+         or its deployment/bootstrap code into this WPF application. -->
+    <PackageDownload Include="Microsoft.WindowsAppSDK.WinUI" Version="[2.3.9]" />
+    <Content Include="$(NuGetPackageRoot)/microsoft.windowsappsdk.winui/2.3.9/runtimes-framework/win-x64/native/Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png"
+             Link="Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true" />
+  </ItemGroup>
+</Project>

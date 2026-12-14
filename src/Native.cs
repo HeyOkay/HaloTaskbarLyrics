@@ -287,7 +287,26 @@ internal static class Native
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string? name);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
 
-    /// <summary>Левая граница окна трея (Windows 10 и часть сборок Windows 11), иначе null.</summary>
+    // The Win32 proxy publishes the destination before XAML starts moving.
+    // Only the leading edge is useful: the right side misses pinned apps.
+    public static int? TaskListLeft(nint shell)
+    {
+        var band = FindWindowEx(shell, 0, "ReBarWindow32", null);
+        if (band == 0) return null;
+        var list = FindWindowEx(band, 0, "MSTaskSwWClass", null);
+        if (list == 0) return null;
+        var child = FindWindowEx(list, 0, "MSTaskListWClass", null);
+        return child != 0 && GetWindowRect(child, out var r) && r.Width > 0 ? r.Left : null;
+    }
+
+    /// <summary>Leave the visible HaloBattery strip free, including while it expands.</summary>
+    public static int BeforeBattery(nint shell, int edge, int top)
+    {
+        nint halo = FindWindowEx(shell, 0, "HaloBattery.OneRing", null);
+        return halo != 0 && IsWindowVisible(halo) && GetWindowRect(halo, out var r)
+            && r.Top == top && Math.Abs(r.Right - edge) <= 2 && r.Left > 0 ? r.Left : edge;
+    }
+
     public static int? GetTrayNotifyLeft(IntPtr taskbar)
     {
         var h = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);

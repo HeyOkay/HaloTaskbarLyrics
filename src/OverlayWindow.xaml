@@ -24,25 +24,36 @@
 
     <!-- Фон полностью прозрачный: клики проходят сквозь виджет на панель задач. Ловит клики только HitZone -->
     <Border x:Name="Root" Background="{x:Null}" Padding="10,0" Cursor="SizeWE" ClipToBounds="True">
-        <!-- Слева — строка текста, справа — кольцо-визуализатор (видно всегда, стоит как ещё один значок трея) -->
+        <!-- Only one of the two ring columns is enabled at a time. -->
         <Grid x:Name="Stage">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="LeadingColumn" Width="0"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition x:Name="RingColumn" Width="24"/>
             </Grid.ColumnDefinitions>
             <!-- Зона, где работают клики (меню, перетаскивание, подсказка): почти прозрачная, прижата к кольцу.
                  Есть строка текста — правая половина виджета, нет текста — только кольцо. Ширину задаёт код -->
-            <Border x:Name="HitZone" Grid.ColumnSpan="2" HorizontalAlignment="Right" Width="24" Background="#01000000"/>
+            <Border x:Name="HitZone" Grid.ColumnSpan="3" HorizontalAlignment="Right" Width="24" Background="#01000000"/>
             <!-- Две строки: пока одна растворяется, другая проявляется -->
-            <Grid x:Name="TextArea" Grid.Column="0" Margin="0,0,6,0">
+            <Grid x:Name="TextArea" Grid.Column="1" Margin="0,0,6,0">
                 <TextBlock x:Name="GlowFar" Style="{StaticResource LineStyle}"/>
                 <TextBlock x:Name="GlowLine" Style="{StaticResource LineStyle}"/>
                 <TextBlock x:Name="LineA" Style="{StaticResource LineStyle}"/>
                 <TextBlock x:Name="LineB" Style="{StaticResource LineStyle}"/>
             </Grid>
-            <!-- Кольцо: размером со значок в трее, с небольшим свечением -->
-            <Ellipse x:Name="Ring" Grid.Column="1" Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center"
-                     Opacity="0" IsHitTestVisible="False" StrokeThickness="1.5" RenderTransformOrigin="0.5,0.5"/>
+            <!-- Scale the ring and its beat glow together, leaving the outline sharp. -->
+            <Grid x:Name="Ring" Grid.Column="2" Width="15" Height="15" HorizontalAlignment="Center"
+                  VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+                <Grid.RenderTransform><ScaleTransform x:Name="RingScale"/></Grid.RenderTransform>
+                <!-- A single narrow stroke has much less coverage than a row of letters.
+                     Widen only the blurred masks, keeping the visible stroke unchanged. -->
+                <Ellipse x:Name="RingWashFar" Margin="-3" StrokeThickness="5" Opacity="0"/>
+                <Ellipse x:Name="RingWashNear" Margin="-1.5" StrokeThickness="3" Opacity="0"/>
+                <Ellipse x:Name="RingGlow" Opacity="0">
+                    <Ellipse.Effect><BlurEffect x:Name="RingBlur" KernelType="Gaussian" RenderingBias="Performance"/></Ellipse.Effect>
+                </Ellipse>
+                <Ellipse x:Name="RingOutline"/>
+            </Grid>
         </Grid>
     </Border>
 </Window>

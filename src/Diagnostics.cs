@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Threading.Channels;
+
 namespace TaskbarLyrics;
 
 /// <summary>
@@ -9,7 +12,11 @@ namespace TaskbarLyrics;
 public static class Diag
 {
     const long MaxBytes = 1_000_000;
-    static readonly object Gate = new();
+    // Neither the WPF frame clock nor the taskbar callbacks should ever
+    // wait on a file, even when the log rotates or the disk is unavailable.
+    static readonly Channel<string> Messages = Channel.CreateBounded<string>(
+        new BoundedChannelOptions(2048) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
+    static readonly Lazy<Task> Writer = new(() => Task.Run(DrainAsync));
 
     public static bool Enabled { get; private set; }
 
@@ -36,16 +43,43 @@ public static class Diag
     public static void Write(string text)
     {
         if (!Enabled) return;
-        try
+        _ = Writer.Value;
+        Messages.Writer.TryWrite($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {text}");
+    }
+
+    static async Task DrainAsync()
+    {
+        var batch = new List<string>(64);
+        while (await Messages.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            lock (Gate)
+            batch.Clear();
+            while (batch.Count < 64 && Messages.Reader.TryRead(out var entry)) batch.Add(entry);
+            try
             {
                 Directory.CreateDirectory(Settings.AppDir);
                 var fi = new FileInfo(FilePath);
                 if (fi.Exists && fi.Length > MaxBytes) File.Move(FilePath, OldPath, true);
-                File.AppendAllText(FilePath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {text}{Environment.NewLine}");
+                File.AppendAllLines(FilePath, batch);
             }
+            catch { /* журнал не должен ронять программу */ }
         }
-        catch { /* журнал не должен ронять программу */ }
+    }
+
+    internal static void Finish()
+    {
+        if (!Writer.IsValueCreated) return;
+        Messages.Writer.TryComplete();
+        Writer.Value.Wait(500);
+    }
+
+    internal readonly struct Timing(string operation) : IDisposable
+    {
+        readonly long started = Enabled ? Stopwatch.GetTimestamp() : 0;
+        public void Dispose()
+        {
+            if (started == 0) return;
+            double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (ms >= 16) Write($"UI work: {operation} {ms:F1}ms");
+        }
     }
 }

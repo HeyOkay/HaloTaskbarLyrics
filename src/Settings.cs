@@ -10,6 +10,8 @@ public sealed class Settings
 {
     /// <summary>X окна в физических пикселях; null — у левого края панели.</summary>
     public int? X { get; set; }
+    // X is retained for existing 0.3.x profiles. Keep new drag anchors in taskbar-relative DIP.
+    public double? OffsetXDip { get; set; }
     /// <summary>Ширина в DIP (масштабируется по DPI).</summary>
     public double Width { get; set; } = 420;
     public double FontSize { get; set; } = 15;
@@ -20,10 +22,10 @@ public sealed class Settings
     public bool Glow { get; set; } = true;
     /// <summary>Sung words take the same accent color as the glow and the visualizer.</summary>
     public bool AccentSung { get; set; } = true;
-    /// <summary>Letters of a new line float in one by one at an angle.</summary>
+    /// <summary>Letters of a new line float in one by one.</summary>
     public bool LetterFx { get; set; } = true;
     /// <summary>
-    /// Как появляются буквы (и на панели задач, и в панели с текстом): "float" — выплывают снизу под углом,
+    /// Как появляются буквы (и на панели задач, и в панели с текстом): "float" — выплывают снизу,
     /// "rise" — поднимаются прямо волной (с лёгкой пружинкой). Любое другое значение — как "float".
     /// </summary>
     public string LetterStyle { get; set; } = "float";
@@ -31,6 +33,8 @@ public sealed class Settings
     public bool Visualizer { get; set; } = true;
     /// <summary>Своя кнопка «Пуск» (квадрат из четырёх клеток в стиле кольца) поверх настоящей.</summary>
     public bool StartButton { get; set; }
+    /// <summary>Scale and brighten the custom Start glyph with the existing audio level.</summary>
+    public bool StartButtonReactsToSound { get; set; } = true;
     /// <summary>Text alignment: "left", "center" or "right".</summary>
     public string Align { get; set; } = "right";
     /// <summary>Vertical shift of the text inside the taskbar, DIP (negative — up).</summary>
@@ -62,6 +66,8 @@ public sealed class Settings
     /// Взаимоисключается с DockToTray и DockToIcons.
     /// </summary>
     public bool DockToFirstIcon { get; set; }
+    /// <summary>Ring in the leftmost free taskbar slot, with lyrics to its right.</summary>
+    public bool DockToLeft { get; set; }
     /// <summary>Раз в сутки проверять, не вышла ли новая версия (GitHub Releases).</summary>
     public bool AutoUpdate { get; set; } = true;
     /// <summary>Журнал диагностики (diagnostics.log) — для разбора проблем, по умолчанию выключен.</summary>
@@ -75,7 +81,8 @@ public sealed class Settings
     public string LyricsFolderResolved =>
         string.IsNullOrWhiteSpace(LyricsFolder) ? LocalLyrics.DefaultFolder : LyricsFolder;
 
-    public static string AppDir =>
+    public static bool Portable => File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.flag"));
+    public static string AppDir => Portable ? Path.Combine(AppContext.BaseDirectory, "Profile") :
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HaloTaskbarLyrics");
 
     /// <summary>Папка от старой версии (когда программа называлась TaskbarLyrics).</summary>
@@ -103,9 +110,26 @@ public sealed class Settings
         catch { /* не страшно: просто начнём с чистыми настройками */ }
     }
 
+    // Apply the preview preset only to a new profile. In particular older
+    // JSON may omit DockToLeft while explicitly docking to the tray.
+    internal static Settings FirstRun() => new()
+    {
+        X = 0, OffsetXDip = 0,
+        FontFamily = "Google Sans", Bold = false,
+        StartButton = true, Align = "left", Language = "en",
+        DockToTray = false, DockToLeft = true,
+        Diagnostics = false
+    };
+
     public static Settings Load()
     {
-        MigrateOldData();
+        if (!Portable) MigrateOldData();
+        if (!File.Exists(FilePath))
+        {
+            var fresh = FirstRun();
+            fresh.Save();
+            return fresh;
+        }
         try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new(); }
         catch { return new(); }
     }

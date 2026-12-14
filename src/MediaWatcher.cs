@@ -136,8 +136,10 @@ public sealed class MediaWatcher
     {
         var bytes = await GetThumbnailAsync(t.Title);
         if (bytes == null) return null;
-        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-        var (look, size) = LookOf(bytes);
+        // Image decoding must not block flyout animation on the UI thread.
+        // Keep ownership decisions on the caller's context after the await.
+        var (hash, (look, size)) = await Task.Run(() =>
+            (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), LookOf(bytes)));
         string who = $"\"{t.Artist}\" — \"{t.Title}\"";
         if (look is not ulong h)
         {

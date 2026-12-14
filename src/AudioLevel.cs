@@ -11,12 +11,14 @@ namespace TaskbarLyrics;
 public sealed class AudioLevel : IDisposable
 {
     readonly object _lock = new();
-    WasapiLoopbackCapture? _capture;
+    volatile WasapiLoopbackCapture? _capture;
     float _lowPass, _alpha;
     float _raw, _peak = 0.02f;
     long _lastDataTicks;
 
-    public bool IsRunning { get { lock (_lock) return _capture != null; } }
+    // Called on every WPF frame. WASAPI startup can hold the lifecycle lock
+    // for several frames, but this reader only needs the published state.
+    public bool IsRunning => _capture != null;
 
     public void Start()
     {
