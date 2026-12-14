@@ -10,7 +10,7 @@ internal sealed partial class NativeLyricsFlyout
     SKBitmap? cover, formerCover, thumbnail;
     bool coverForTrack;
     double coverSince, trackSince, toastUntil;
-    string title = "", artist = "", toast = "";
+    string title = "", artist = "", player = "", toast = "";
 
     void UpdateTrack(bool opening)
     {
@@ -20,10 +20,8 @@ internal sealed partial class NativeLyricsFlyout
         ResetPending();
         ReleasePress();
         title = TrimLabel(track?.Title ?? "", titleFace, 13, 262);
-        string player = track == null ? "" : PlayerName(track.Source);
-        string name = track?.Artist ?? "";
-        artist = TrimLabel(name.Length > 0 && player.Length > 0 ? $"{name} · {player}" : name + player,
-            textFace, 12, 262);
+        artist = TrimLabel(track?.Artist.Trim() ?? "", textFace, 12, 262);
+        player = TrimLabel(track == null ? "" : PlayerName(track.Source).Trim(), textFace, 11, 262 - PlayerIconSpace);
         int request = ++coverRequest;
         coverForTrack = false;
         if (!expanded || track == null) SetCover(null);

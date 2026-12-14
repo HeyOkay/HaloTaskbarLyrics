@@ -136,6 +136,14 @@ internal sealed partial class NativeHost : IDisposable
                 BeginFetch(false);
                 if (Track!=null) _=RememberCoverAsync(Track);
             }
+            else if (next != null && Track?.Source != next.Track.Source)
+            {
+                // The same song can move between players without changing
+                // the lyric key. Refresh its source without losing sync.
+                Track = next.Track;
+                Wake();
+                _ = RememberCoverAsync(Track);
+            }
             if (openAfterPoll) { openAfterPoll=false; ToggleFlyout(); }
         }
         catch(Exception ex) { Diag.Write("Media: "+ex.Message); }

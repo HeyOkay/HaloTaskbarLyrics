@@ -21,6 +21,8 @@
     <Compile Include="../native/Flyout/LyricEntrance.cs" />
     <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />
+    <Compile Include="../src/LrcParser.cs" />
+    <Compile Include="../native/Widget/TaskbarTimeline.cs" />
     <Compile Include="../native/Widget/LyricDissolve.cs" />
     <Compile Include="../native/Widget/LyricGlow.cs" />
     <Compile Include="../native/Widget/GlowRaster.cs" />

@@ -130,11 +130,24 @@ internal sealed partial class NativeLyricsFlyout
         smoothInk.Draw(canvas, text, face, size, x, y, ink, Scale * fit);
     }
 
+    const float PlayerIconSpace = 15;
+
     void DrawPlayer(SKCanvas canvas)
     {
         float opacity = MathF.Sin(Unit((now - trackSince) / .35) * MathF.PI / 2);
-        Label(canvas, title, titleFace, 13, 66, 26, Alpha(foreground, opacity));
-        Label(canvas, artist, textFace, 12, 66, 43, Alpha(muted, opacity));
+        // Centre the available rows on the 44 DIP cover without moving the
+        // seek bar, share button or their hit targets.
+        bool threeRows = artist.Length != 0 && player.Length != 0;
+        float titleY = threeRows ? 18 : artist.Length != 0 || player.Length != 0 ? 26 : 34;
+        Label(canvas, title, titleFace, 13, 66, titleY, Alpha(foreground, opacity));
+        Label(canvas, artist, textFace, 12, 66, threeRows ? 35 : 43, Alpha(muted, opacity));
+        if (player.Length != 0)
+        {
+            float sourceY = threeRows ? 50 : 43;
+            var sourceColor = Alpha(muted, opacity);
+            Label(canvas, "\uE767", icons, 10, 71, sourceY, sourceColor, centered: true);
+            Label(canvas, player, textFace, 11, 66 + PlayerIconSpace, sourceY, sourceColor);
+        }
         if (Timeline)
         {
             var duration = host.Snapshot!.Track.Duration;

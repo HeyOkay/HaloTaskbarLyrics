@@ -100,6 +100,7 @@ internal sealed partial class NativeSkiaMenu
         Console.WriteLine("OK compact menu and track sync in RU and EN");
         LayoutChecks.Run();
         WindowStateChecks.Run();
+        TaskbarTimelineChecks.Run();
         CoverageChecks.Run();
         var monitor = PopupAnchor(0,0);
         Check(monitor.Dpi >= 48 && monitor.Work.Width > 0 && monitor.Work.Height > 0, "primary monitor popup area");

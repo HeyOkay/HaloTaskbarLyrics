@@ -32,7 +32,7 @@ internal sealed partial class NativeWidget : IDisposable
     double _press, _fade, _textAlpha = 1;
     readonly record struct PausedFrame(int X, int Y, int Width, int Height,
         double Hue, double Level, double Envelope, double Fade, double Press, double Text,
-        List<LyricLine>? Lines, TimeSpan Position);
+        TrackInfo? Track, List<LyricLine>? Lines, TimeSpan Position);
     PausedFrame? _lastPausedFrame;
     internal (double Level, double Attack, double Glow) FlyoutPulse { get; private set; }
     internal static double GlowSeconds => MotionTime / 1000;
@@ -309,7 +309,7 @@ internal sealed partial class NativeWidget : IDisposable
         {
             frame = new PausedFrame(_bounds.Left, _bounds.Top, _bounds.Width, _bounds.Height,
                 _settings.Glow ? hueTime : 0, noteLevel, glow, _fade, _press, _textAlpha,
-                _host.Snapshot?.HasTimeline == true ? _host.Lines : null, _host.Position + _host.TrackOffset);
+                _host.Track, _host.Snapshot?.HasTimeline == true ? _host.Lines : null, _host.Position + _host.TrackOffset);
             if (_visible && _lastPausedFrame == frame)
             {
                 EnsureOnTop();

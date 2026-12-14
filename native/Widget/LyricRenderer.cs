@@ -16,6 +16,8 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
     }
 
     readonly SKPaint ink = new(), dimInk = new(), layer = new();
+    readonly TaskbarTimeline timeline = new();
+    TrackInfo? track;
     List<LyricLine>? source;
     int index = -1;
     TimeSpan? nextSung;
@@ -28,9 +30,6 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
         current?.Dispose();
         outgoing?.Dispose();
     }
-
-    static bool Break(string text) => text.All(c =>
-        char.IsWhiteSpace(c) || c is '♪' or '♫' or '♬' or '♩' || char.IsSurrogate(c));
 
     void Retire(double now, double duration = .3, bool slow = false)
     {
@@ -52,26 +51,42 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
         var lines = host.Snapshot?.HasTimeline == true ? host.Lines : null;
         var pos = host.Position + host.TrackOffset;
         var lead = TimeSpan.FromMilliseconds(host.Prefs.LineLeadMs);
-        int i = lines == null ? -1 : LrcParser.IndexAt(lines, pos + lead);
-        if (source != lines || i != index || current == null && i >= 0 &&
-            pos < host.LineEndAt(i) - TimeSpan.FromSeconds(.5) && !Break(lines![i].Text))
+        int i = timeline.IndexAt(lines, pos + lead);
+        if (i < 0 || lines == null)
         {
+            // Track is stable between polls. Keep the same mask through the
+            // lookup, an empty result, and any leading instrumental markers.
+            if (index >= 0 || !ReferenceEquals(track, host.Track))
+            {
+                track = host.Track;
+                string? caption = track?.DisplayName;
+                if (index >= 0 || caption != current?.Text)
+                {
+                    Retire(now);
+                    if (!string.IsNullOrEmpty(caption)) current = new(caption, now) { Fill = 1 };
+                }
+            }
+            source = lines;
+            index = -1;
+            nextSung = null;
+            return;
+        }
+        if (source != lines || i != index || current == null &&
+            pos < host.LineEndAt(i) - TimeSpan.FromSeconds(.5) && !TaskbarTimeline.IsRest(lines[i].Text))
+        {
+            bool wasCaption = index < 0;
+            track = host.Track;
             source = lines;
             index = i;
             nextSung = null;
-            if (i < 0 || lines == null)
-            {
-                Retire(now);
-                return;
-            }
             for (int j = i + 1; j < lines.Count; j++)
             {
-                if (Break(lines[j].Text)) continue;
+                if (TaskbarTimeline.IsRest(lines[j].Text)) continue;
                 nextSung = lines[j].Time;
                 break;
             }
             string text = lines[i].Text;
-            if (Break(text))
+            if (TaskbarTimeline.IsRest(text))
             {
                 double remaining = ((nextSung ?? pos + TimeSpan.FromSeconds(8)) - pos - lead).TotalSeconds;
                 double fade = Dissolve(remaining, remaining);
@@ -79,9 +94,13 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 else Retire(now);
                 return;
             }
-            if (current?.Text != text)
+            if (wasCaption || current?.Text != text)
             {
-                Retire(now);
+                // Cached lyrics can arrive before the first title glyph has
+                // appeared. Don't animate an unseen title over the vocals.
+                if (wasCaption && current != null && now - current.Entered < .1)
+                    current.Dispose();
+                else Retire(now);
                 current = new(text, now);
             }
         }
