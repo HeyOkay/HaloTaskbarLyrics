@@ -21,7 +21,8 @@ internal sealed partial class NativeLyricsFlyout
         ReleasePress();
         title = TrimLabel(track?.Title ?? "", titleFace, 13, 262);
         artist = TrimLabel(track?.Artist.Trim() ?? "", textFace, 12, 262);
-        player = TrimLabel(track == null ? "" : PlayerName(track.Source).Trim(), textFace, 11, 262 - PlayerIconSpace);
+        player = track == null ? "" : PlayerName(track.Source).Trim();
+        LayoutSource();
         int request = ++coverRequest;
         coverForTrack = false;
         if (!expanded || track == null) SetCover(null);

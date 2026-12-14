@@ -106,18 +106,23 @@ internal sealed partial class NativeLyricsFlyout
         return text[..cut].TrimEnd() + "…";
     }
 
-    void Label(SKCanvas canvas, string text, SKTypeface face, float size, float x, float y,
-        SKColor color, bool centered = false, bool glow = false)
+    float BaselineOffset(SKTypeface face, float size)
     {
-        if (text.Length == 0) return;
-        if (centered) x -= Measure(text, face, size) / 2;
         if (!baselines.TryGetValue((face, size), out float offset))
         {
             using var font = new SKFont(face, size);
             var m = font.Metrics;
             baselines[(face, size)] = offset = -(m.Ascent + m.Descent) / 2;
         }
-        y += offset;
+        return offset;
+    }
+
+    void Label(SKCanvas canvas, string text, SKTypeface face, float size, float x, float y,
+        SKColor color, bool centered = false, bool glow = false)
+    {
+        if (text.Length == 0) return;
+        if (centered) x -= Measure(text, face, size) / 2;
+        y += BaselineOffset(face, size);
         if (glow && host.Prefs.Glow)
         {
             var pulse = GlyphGlow.At(level, true, beat);
@@ -130,7 +135,28 @@ internal sealed partial class NativeLyricsFlyout
         smoothInk.Draw(canvas, text, face, size, x, y, ink, Scale * fit);
     }
 
-    const float PlayerIconSpace = 15;
+    const string Speaker = "\uE994";
+    const float PlayerSize = 11, SpeakerSize = 10, SpeakerGap = 4;
+    float speakerX, speakerY;
+
+    void LayoutSource()
+    {
+        if (player.Length == 0) return;
+        float iconWidth = Measure(Speaker, icons, SpeakerSize);
+        player = TrimLabel(player, textFace, PlayerSize, 262 - SpeakerGap - iconWidth);
+        speakerX = Measure(player, textFace, PlayerSize) + SpeakerGap;
+
+        // The text and icon fonts have different ascenders. Use the same
+        // x-height/cap-height centre as the widget and the actual speaker ink.
+        const float em = 1024;
+        using var font = new SKFont(textFace, em) { Hinting = SKFontHinting.None };
+        using var symbol = new SKFont(icons, em) { Hinting = SKFontHinting.None };
+        font.MeasureText("x", out var x);
+        font.MeasureText("H", out var cap);
+        symbol.MeasureText(Speaker, out var glyph);
+        float textCenter = BaselineOffset(textFace, PlayerSize) + (x.Top + cap.Top) * PlayerSize / (4 * em);
+        speakerY = textCenter - BaselineOffset(icons, SpeakerSize) - glyph.MidY * SpeakerSize / em;
+    }
 
     void DrawPlayer(SKCanvas canvas)
     {
@@ -145,8 +171,8 @@ internal sealed partial class NativeLyricsFlyout
         {
             float sourceY = threeRows ? 50 : 43;
             var sourceColor = Alpha(muted, opacity);
-            Label(canvas, "\uE767", icons, 10, 71, sourceY, sourceColor, centered: true);
-            Label(canvas, player, textFace, 11, 66 + PlayerIconSpace, sourceY, sourceColor);
+            Label(canvas, player, textFace, PlayerSize, 66, sourceY, sourceColor);
+            Label(canvas, Speaker, icons, SpeakerSize, 66 + speakerX, sourceY + speakerY, sourceColor);
         }
         if (Timeline)
         {
