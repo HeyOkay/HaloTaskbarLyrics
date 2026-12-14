@@ -79,7 +79,8 @@ internal sealed partial class LyricGlow : IDisposable
 
     internal unsafe void Draw(SKCanvas canvas, float x, float centerY, float scale,
         int inset, float textWidth, SungGlow palette, double fill, double time, double level, double opacity,
-        float fresh = 0, float trail = 0, float lineWidth = 0, float partStart = 0)
+        float fresh = 0, float trail = 0, float lineWidth = 0, float partStart = 0,
+        float fadeStart = 0, float fadeWidth = 0)
     {
         if (first > last || textWidth <= 0 || fill <= 0 || opacity <= 0) return;
         float left = x - inset - pad, top = centerY - height / 2f;
@@ -120,6 +121,7 @@ internal sealed partial class LyricGlow : IDisposable
             var tint = Vector4.Lerp(stops[k], stops[k + 1], t - k);
             float tail = u <= edge ? 1 : Math.Max(0, (end - u) / (end - edge));
             float a = tint.W * (float)opacity * tail;
+            if (fadeWidth > 0) a *= Feather(u - fadeStart, fadeWidth);
             // Colour the glyphs before either Gaussian pass. At a gap or
             // beyond the fill boundary only nearby lit strokes can contribute.
             var rgb = new Vector3(tint.X, tint.Y, tint.Z);

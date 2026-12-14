@@ -3,7 +3,8 @@ namespace TaskbarLyrics;
 internal sealed partial class NativeLyricsFlyout
 {
     readonly record struct LikeTarget(TrackInfo Song, int Selection, BrowserLike? Browser, bool Liked);
-    LikeTarget? likeTarget, pressedLike;
+    LikeTarget? likeTarget, pressedLike, visibleLike;
+    double likeLastSeen;
     TrackInfo? likeSong;
     int likeSelection, likeGeneration;
     bool likeBusy, readingLike;
@@ -14,7 +15,7 @@ internal sealed partial class NativeLyricsFlyout
     void ResetLike()
     {
         ++likeGeneration;
-        likeTarget = pressedLike = null;
+        likeTarget = pressedLike = visibleLike = null;
         likeSong = null;
         likeBusy = readingLike = false;
         desktopLiked = null;
@@ -39,15 +40,27 @@ internal sealed partial class NativeLyricsFlyout
             ? new(track, likeSelection, browser, liked) : null;
         if (next != likeTarget)
         {
-            // Never animate the previous song's heart into the next one.
-            if (likeTarget == null || likeTarget?.Browser?.Key != browser?.Key)
-                likeFill = next?.Liked == true ? 1 : 0;
             likeTarget = next;
             inputUntil = now + .3;
             if (pressed == Target.Like) ReleasePress();
-            if (next == null && hover == Target.Like) hover = Target.None;
         }
-        likeFill = Unit(likeFill + (likeTarget?.Liked == true ? 1 : -1) * dt / .22);
+        // The player can replace its button between click and confirmation.
+        // Retain only the image. Hit testing still requires a live target.
+        if (next is { } live)
+        {
+            if (visibleLike == null || visibleLike?.Browser?.Key != live.Browser?.Key)
+                likeFill = live.Liked ? 1 : 0;
+            visibleLike = live;
+            likeLastSeen = now;
+        }
+        else if (visibleLike is { } last &&
+            ((!likeBusy && now - likeLastSeen > 2.5) ||
+             (last.Browser is { } prior && host.Snapshot?.Track.Identity is { } id && prior.Tab != id)))
+        {
+            visibleLike = null;
+            if (hover == Target.Like) hover = Target.None;
+        }
+        likeFill = Unit(likeFill + (visibleLike?.Liked == true ? 1 : -1) * dt / .22);
     }
 
     async void ReadDesktopLike(TrackInfo song, int generation)
@@ -58,7 +71,7 @@ internal sealed partial class NativeLyricsFlyout
         catch (Exception ex) { Diag.Write("Player like read: " + ex.GetType().Name); }
         if (disposed || generation != likeGeneration) return;
         readingLike = false;
-        readLikeAt = now + (value == null ? 3 : 1.5);
+        readLikeAt = now + (value == null ? visibleLike != null ? .35 : 3 : 1.5);
         if (!likeBusy) desktopLiked = value;
     }
 

@@ -8,6 +8,8 @@ namespace TaskbarLyrics;
 internal sealed partial class NativeLyricsFlyout
 {
     readonly SungGlow palette = new();
+    readonly SKColor[] sweepColors = new SKColor[4];
+    readonly float[] sweepStops = new float[4];
     readonly SKMaskFilter?[] filters = new SKMaskFilter?[81];
     readonly Dictionary<(SKTypeface Face, float Size), float> baselines = [];
     readonly Dictionary<Part, (string Text, float Left, float Center)[]> letters = [];
@@ -27,20 +29,19 @@ internal sealed partial class NativeLyricsFlyout
         remaining * (remaining * remaining - amplitude * MathF.Sin(MathF.PI * remaining));
 
     void DrawPart(SKCanvas canvas, Part part, float y, bool current, float age, float progress,
-        float fade, float opacity, float blur, Row row)
+        LyricSweep fade, float opacity, float blur, Row row)
     {
         float x = -part.Width / 2;
         float duration = host.Prefs.LetterFx ? .56f : .42f;
-        float glow = current && host.Prefs.Glow
-            ? (float)LyricGlow.FadeIn(age) * (1 - row.Fade) * opacity : 0;
-        if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, glow);
+        float glow = current && host.Prefs.Glow && fade.Start < 1
+            ? (float)LyricGlow.FadeIn(age) * opacity : 0;
+        if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, glow, fade);
         var color = host.Prefs.AccentSung ? sung : foreground;
-        using var fillShader = fade > 0 && fade < 1 && host.Prefs.AccentSung
-            ? SKShader.CreateLinearGradient(new(x + (1.35f * fade - .35f) * part.Width, 0),
-                new(x + 1.35f * fade * part.Width, 0), [foreground, color], SKShaderTileMode.Clamp)
-            : current && fade < 1 ? palette.Fill(x, part.Width, progress, color, foreground.WithAlpha(97)) : null;
+        using var fillShader = fade.End > 0 && fade.Start < 1 && host.Prefs.AccentSung
+            ? fade.Shader(x, Math.Max(1, part.Width), progress, foreground, color, foreground.WithAlpha(97), sweepColors, sweepStops)
+            : current && progress < 1 ? palette.Fill(x, part.Width, progress, color, foreground.WithAlpha(97)) : null;
         ink.Shader = fillShader;
-        ink.Color = Alpha(fillShader != null ? SKColors.White : fade >= 1 ? foreground : color, opacity);
+        ink.Color = Alpha(fillShader != null ? SKColors.White : fade.Start >= 1 ? foreground : color, opacity);
         ink.MaskFilter = Blur(blur);
         if (current && age < 1.2f && (host.Prefs.LetterFx || age < duration + .2f))
             AnimatePart(canvas, part, x, y, age, duration, blur, row, fillShader);
@@ -231,7 +232,7 @@ internal sealed partial class NativeLyricsFlyout
         foreach (var b in Buttons)
         {
             bool enabled = Enabled(b.Button);
-            if (b.Button == Target.Like && likeTarget == null) continue;
+            if (b.Button == Target.Like && visibleLike == null) continue;
             if (!enabled && b.Button is Target.Shuffle or Target.Repeat) continue;
             bool over = b.Button == hover;
             float press = pressScale[(int)b.Button];
@@ -263,11 +264,11 @@ internal sealed partial class NativeLyricsFlyout
             if (b.Button == Target.Like)
             {
                 float fill = Smooth(likeFill);
-                float opacity = likeBusy ? .68f : 1;
                 canvas.Scale(1 + .09f * MathF.Sin(fill * MathF.PI));
+                // Keep a solid outline during the transition to the filled glyph.
                 if (fill < 1) Label(canvas, glyph, icons, 16, 0, 0,
-                    Alpha(over ? accent : foreground, (1 - fill) * opacity), true, over);
-                if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill * opacity), true, true);
+                    over ? accent : Mix(foreground, accent, fill), true, over);
+                if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill), true, true);
             }
             else Label(canvas, glyph, icons, b.Button == Target.Play ? 13 : 16,
                 b.Button == Target.Play && !Playing ? 1 : 0, 0, Alpha(color, alpha), true, illuminated);

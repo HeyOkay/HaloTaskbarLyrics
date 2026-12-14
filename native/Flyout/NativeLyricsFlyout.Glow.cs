@@ -20,7 +20,7 @@ internal sealed partial class NativeLyricsFlyout
 
     // Only the active row glows. Keep the shaped coverage through scroll,
     // playback and wrapping, but never retain masks for the whole song.
-    void GlowPart(SKCanvas canvas, Row row, Part part, float x, float y, float opacity)
+    void GlowPart(SKCanvas canvas, Row row, Part part, float x, float y, float opacity, LyricSweep fade)
     {
         float density = Scale * fit;
         if (glowRow != row || glowDensity != density)
@@ -47,7 +47,8 @@ internal sealed partial class NativeLyricsFlyout
         canvas.Scale(1 / density);
         glow.Draw(canvas, 0, 0, density, inset, part.Width * density, palette,
             fill, glowSeconds, glowLevel, opacity * SungGlow.Opacity,
-            fresh, LyricGlow.Trail(TextSize * density), row.Width * density, part.Start * density);
+            fresh, LyricGlow.Trail(TextSize * density), row.Width * density, part.Start * density,
+            fade.Start, fade.Softness);
         canvas.Restore();
     }
 

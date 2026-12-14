@@ -16,7 +16,7 @@ internal sealed partial class NativeLyricsFlyout
         internal readonly float Width = Math.Max(1, width), Center = top + height / 2, Bottom = top + height;
         internal float Opacity = .3f;
         internal double LeftAt = double.NegativeInfinity;
-        internal float Fade;
+        internal LyricSweep Fade;
     }
 
     readonly List<Row> rows = [];
@@ -166,7 +166,6 @@ internal sealed partial class NativeLyricsFlyout
             fill = seekLine >= 0 ? 0 : (float)host.LineFill(index, pos);
             double afterEnd = (pos - host.LineEndAt(index)).TotalSeconds;
             fresh = seekLine >= 0 ? 0 : LyricGlow.Freshness(afterEnd);
-            rows[index].Fade = seekLine >= 0 ? 0 : Smooth(Unit((afterEnd - 1.5) / 3));
         }
 
         // Hold the absolute scroll target when the player advances underneath it.
@@ -181,6 +180,12 @@ internal sealed partial class NativeLyricsFlyout
         for (int i = RowAt(-listY - Box); i < rows.Count && rows[i].Center < 2 * Box - listY; i++)
         {
             var row = rows[i];
+            if (i <= index && seekLine < 0)
+            {
+                var start = lines![i].Time;
+                row.Fade = LyricSweep.At((pos - start).TotalSeconds, (host.LineEndAt(i) - start).TotalSeconds, row.Width);
+            }
+            else row.Fade = i == index ? default : new(1, 0);
             float distance = Math.Abs(row.Center - view) / Step;
             float alpha = index == i ? 1 : Math.Max(.16f, .62f - .14f * distance) * (i < index ? .85f : 1);
             row.Opacity = first ? alpha : Ease(row.Opacity, alpha, dt, .12f);
@@ -245,8 +250,6 @@ internal sealed partial class NativeLyricsFlyout
             float blur = Math.Max(Unit(1 - y / 56) * top, Unit(1 - (boxHeight - y) / 56) * bottom) * 8 / 3;
             blur = Math.Max(blur, 10 * expansion / 3);
             if (!current && age < .3f) blur = Math.Max(blur, 5f / 3 * MathF.Pow(MathF.Sin(MathF.PI * t), 2));
-            float faded = current ? row.Fade : age >= 4.5f ? 1 :
-                row.Fade + Unit((age - (row.Fade > 0 ? 0 : 1.5)) / 3);
             canvas.Save();
             canvas.Translate(Box / 2, y);
             canvas.Scale(size);
@@ -259,7 +262,8 @@ internal sealed partial class NativeLyricsFlyout
                     continue;
                 }
                 float progress = current ? Unit((fill * row.Width - part.Start) / Math.Max(1, part.Width)) : 1;
-                float fade = Unit((faded * row.Width - part.Start) / Math.Max(1, part.Width));
+                var fade = reading || i > playingLine ? new LyricSweep(1, 0)
+                    : row.Fade.Part(part.Start, Math.Max(1, part.Width), row.Width);
                 DrawPart(canvas, part, lineY, current, age, progress, fade, reading ? .88f : row.Opacity, blur, row);
                 lineY += leading;
             }

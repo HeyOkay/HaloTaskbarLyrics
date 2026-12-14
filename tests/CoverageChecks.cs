@@ -8,6 +8,7 @@ internal static class CoverageChecks
         ControlGlowChecks.Run();
         CheckMovingHue();
         CheckLyricEntrance();
+        CheckLyricSweep();
         CheckDissolve();
         using var paint=new SKPaint { IsAntialias=true,Color=SKColors.White,StrokeWidth=1.25f };
         using var outline=new SmoothOutline();
@@ -133,6 +134,54 @@ internal static class CoverageChecks
         if (peak > 6 || previous.Any(a => a != 0))
             throw new Exception($"Discontinuous lyric dissolve, peak alpha change {peak}");
         Console.WriteLine($"OK continuous taskbar dissolve at 240 Hz, peak alpha change {peak}");
+    }
+
+    static void CheckLyricSweep()
+    {
+        var colors = new SKColor[4];
+        var stops = new float[4];
+        using var bitmap = new SKBitmap(400, 4);
+        using var canvas = new SKCanvas(bitmap);
+        using var paint = new SKPaint();
+        if (Math.Abs(LyricSweep.Delay(45) - 2.65) > .0001 ||
+            Math.Abs(LyricSweep.Delay(260) - 2.1) > .0001 ||
+            Math.Abs(LyricSweep.Delay(540) - 1.55) > .0001 ||
+            LyricSweep.At(2, 4, 100).End != 0 || LyricSweep.At(2, 4, 440).End <= 0)
+            throw new Exception("Short lyrics should hold the accent longer");
+        foreach (float width in new[] { 40, 100, 260, 400, 610 })
+        foreach (double duration in new[] { .7, 2, 4, 8 })
+        {
+            double delay = LyricSweep.Delay(width);
+            double t = delay + .32 * duration;
+            var sweep = LyricSweep.At(t, duration, width);
+            var later = LyricSweep.At(t + .1, duration, width);
+            if (Math.Abs(later.End - sweep.End - 1.06 * .1 / duration) > .00001 ||
+                LyricSweep.At(delay, duration, width).End != 0 ||
+                LyricSweep.At(duration + delay + 1.5, duration, width).Start < 1)
+                throw new Exception("Incorrect decay timing");
+        }
+        void Draw(LyricSweep sweep, float progress, int width, int y)
+        {
+            using var shader = sweep.Shader(0, width, progress, SKColors.White, SKColors.Red,
+                SKColors.Blue, colors, stops);
+            paint.Shader = shader;
+            canvas.DrawRect(0, y, width, 1, paint);
+            paint.Shader = null;
+        }
+        Draw(LyricSweep.At(4.8, 8, 400), .6f, 400, 0);
+        var wrapped = LyricSweep.At(LyricSweep.Delay(400) + 2.1, 4, 400);
+        if (LyricSweep.At(2.09, 4, 260).End != 0 || LyricSweep.At(2.11, 4, 260).End <= 0 ||
+            wrapped.Softness is < .36f or > .37f)
+            throw new Exception("Incorrect fade delay or softness");
+        Draw(wrapped.Part(0, 200, 400), 1, 200, 1);
+        Draw(wrapped.Part(200, 200, 400), .65f, 200, 2);
+        canvas.Flush();
+        if (bitmap.GetPixel(10, 0) != SKColors.White || bitmap.GetPixel(180, 0) != SKColors.Red ||
+            bitmap.GetPixel(340, 0) != SKColors.Blue ||
+            Math.Abs(bitmap.GetPixel(199, 1).Green - bitmap.GetPixel(0, 2).Green) > 6)
+            throw new Exception($"Fade colors {bitmap.GetPixel(10, 0)}, {bitmap.GetPixel(180, 0)}, " +
+                $"{bitmap.GetPixel(340, 0)}. Wrap {bitmap.GetPixel(199, 1)} -> {bitmap.GetPixel(0, 2)}");
+        Console.WriteLine("OK flyout decay speed, fill overlap and wrapped fade continuity");
     }
 
     static void CheckLyricEntrance()
