@@ -136,7 +136,7 @@ internal sealed partial class NativeLyricsFlyout
     }
 
     const string Speaker = "\uE994";
-    const float PlayerSize = 11, SpeakerSize = 10, SpeakerGap = 4;
+    const float PlayerSize = 11, SpeakerSize = 12, SpeakerGap = 4;
     float speakerX, speakerY;
 
     void LayoutSource()
@@ -164,12 +164,13 @@ internal sealed partial class NativeLyricsFlyout
         // Centre the available rows on the 44 DIP cover without moving the
         // seek bar, share button or their hit targets.
         bool threeRows = artist.Length != 0 && player.Length != 0;
-        float titleY = threeRows ? 18 : artist.Length != 0 || player.Length != 0 ? 26 : 34;
+        const float centerY = 34, rowStep = 16;
+        float titleY = threeRows ? centerY - rowStep : artist.Length != 0 || player.Length != 0 ? 26 : centerY;
         Label(canvas, title, titleFace, 13, 66, titleY, Alpha(foreground, opacity));
-        Label(canvas, artist, textFace, 12, 66, threeRows ? 35 : 43, Alpha(muted, opacity));
+        Label(canvas, artist, textFace, 12, 66, threeRows ? centerY : 43, Alpha(muted, opacity));
         if (player.Length != 0)
         {
-            float sourceY = threeRows ? 50 : 43;
+            float sourceY = threeRows ? centerY + rowStep : 43;
             var sourceColor = Alpha(muted, opacity);
             Label(canvas, player, textFace, PlayerSize, 66, sourceY, sourceColor);
             Label(canvas, Speaker, icons, SpeakerSize, 66 + speakerX, sourceY + speakerY, sourceColor);
