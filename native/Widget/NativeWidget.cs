@@ -28,7 +28,8 @@ internal sealed partial class NativeWidget : IDisposable
     float _scale, _ringX, _centerY, _textX, _textWidth;
     int _column;
     SKColor _sung, _dim;
-    double _noteLevel, _fast, _slow, _press, _fade, _textAlpha = 1;
+    readonly MusicPulse music = new();
+    double _press, _fade, _textAlpha = 1;
     readonly record struct PausedFrame(int X, int Y, int Width, int Height,
         double Hue, double Level, double Envelope, double Fade, double Press, double Text,
         List<LyricLine>? Lines, TimeSpan Position);
@@ -289,18 +290,14 @@ internal sealed partial class NativeWidget : IDisposable
         AdvanceTaskList();
         bool playing = _host.Snapshot?.Playing == true;
         double level = playing && _settings.Visualizer ? Math.Clamp(_host.Level, 0, 1) : 0;
-        _noteLevel = Follow(_noteLevel, level, .12);
-        _fast = Follow(_fast, level, level > _fast ? .5 : .1);
-        _slow = Follow(_slow, level, .03);
-        double attack = Math.Clamp((_fast - _slow) * 2.5, 0, 1);
-        double glow = _settings.Visualizer ? Math.Clamp(.15 + .55 * _fast + .6 * attack, 0, 1) : .6;
-        FlyoutPulse = (_noteLevel, attack, glow);
+        FlyoutPulse = music.Advance(level, _settings.Visualizer);
+        var (noteLevel, attack, glow) = FlyoutPulse;
         double seconds = GlowSeconds;
         // A paused track needs only the slow palette drift. Keep the
         // shell, input and any lyric transitions at the live frame rate.
         double hueTime = playing ? seconds : Math.Floor(seconds * 30) / 30;
         bool react = _settings.Visualizer && _settings.StartButtonReactsToSound;
-        _start?.Animate(react ? _noteLevel : 0, _settings.Glow, react ? attack : 0,
+        _start?.Animate(react ? noteLevel : 0, _settings.Glow, react ? attack : 0,
             react ? glow : .15, react && playing ? seconds : 0);
         if (!_ready && now < _revealAt || _bounds.Width <= 0 || _bounds.Height <= 0) return;
         bool dot = _ringPressed || _host.FlyoutOpen;
@@ -311,7 +308,7 @@ internal sealed partial class NativeWidget : IDisposable
         if (!playing && !_lyrics.Animating && !_dragging)
         {
             frame = new PausedFrame(_bounds.Left, _bounds.Top, _bounds.Width, _bounds.Height,
-                _settings.Glow ? hueTime : 0, _noteLevel, glow, _fade, _press, _textAlpha,
+                _settings.Glow ? hueTime : 0, noteLevel, glow, _fade, _press, _textAlpha,
                 _host.Snapshot?.HasTimeline == true ? _host.Lines : null, _host.Position + _host.TrackOffset);
             if (_visible && _lastPausedFrame == frame)
             {
@@ -333,7 +330,7 @@ internal sealed partial class NativeWidget : IDisposable
         float side = MathF.Round(15 * _scale);
         float cx = MathF.Round(_ringX - side / 2) + side / 2;
         float cy = MathF.Round(_centerY - side / 2) + side / 2;
-        _palette.DrawRing(canvas, cx, cy, _scale, _fade, _press, _noteLevel,
+        _palette.DrawRing(canvas, cx, cy, _scale, _fade, _press, noteLevel,
             attack, glow, hueTime, _sung, _settings.Glow, _host.Light);
         var pos = Local(_bounds.Left, _bounds.Top);
         _surface.Present(_hwnd, pos.X, pos.Y, _bounds.Width);

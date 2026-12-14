@@ -16,6 +16,7 @@
     <Compile Include="../src/Loc.cs" />
     <Compile Include="../src/Settings.cs" />
     <Compile Include="../native/SmoothInk.cs" />
+    <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />
     <Compile Include="../ui/WindowStateStore.cs" />
     <Compile Include="../src/Taskbar/TaskListMotion.cs" />

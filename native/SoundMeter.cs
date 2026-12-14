@@ -9,9 +9,8 @@ internal sealed unsafe partial class SoundMeter : IDisposable
     readonly AutoResetEvent changed = new(false);
     readonly Thread worker;
     volatile bool enabled, closing;
-    volatile float level;
-    long lastPacket;
-    internal float Level => enabled && Environment.TickCount64 - Volatile.Read(ref lastPacket)<250 ? level : 0;
+    readonly BassLevel bass = new();
+    internal float Level => enabled ? bass.Read(DateTime.UtcNow.Ticks) : 0;
 
     internal SoundMeter()
     {
@@ -66,50 +65,39 @@ internal sealed unsafe partial class SoundMeter : IDisposable
             ushort* fmt=(ushort*)format;
             int channels=fmt[1], stride=fmt[6], bits=fmt[7];
             int tag=fmt[0]==0xfffe && fmt[8]>=22 ? fmt[12] : fmt[0];
-            float alpha=1-MathF.Exp(-2*MathF.PI*150 / ((uint*)format)[1]);
-            if(channels<1 || stride<channels*(bits/8) || !(tag==3 && bits==32 || tag==1 && bits is 16 or 24 or 32))
+            int sampleRate = ((int*)format)[1];
+            if(sampleRate<1 || channels<1 || stride<channels*(bits/8) || !(tag==3 && bits==32 || tag==1 && bits is 16 or 24 or 32))
                 throw new NotSupportedException($"Format {tag} {channels}ch {bits}bit");
             // Shared-mode loopback, 100 ms buffer. No device gain changes.
             Check(((delegate* unmanaged[Stdcall]<nint,int,uint,long,long,nint,nint,int>)Method(client,3))(client,0,0x20000,1000000,0,format,0));
+            int bufferFrames = 0;
+            Check(((delegate* unmanaged[Stdcall]<nint,int*,int>)Method(client,4))(client,&bufferFrames));
+            int waitMs = bass.BeginStream(sampleRate, bufferFrames);
             iid=new("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
             Check(((delegate* unmanaged[Stdcall]<nint,Guid*,nint*,int>)Method(client,14))(client,&iid,&capture));
             Check(((delegate* unmanaged[Stdcall]<nint,int>)Method(client,10))(client));
             started=true;
-            float peak=.02f, filtered=0;
             while(enabled && !closing)
             {
-                uint count=0,flags=0;
-                byte* data=null;
-                int hr=((delegate* unmanaged[Stdcall]<nint,byte**,uint*,uint*,ulong*,ulong*,int>)Method(capture,3))(capture,&data,&count,&flags,null,null);
-                Check(hr);
-                if(count==0){changed.WaitOne(10);continue;}
-                double sum=0;
-                try
+                if (changed.WaitOne(waitMs) || !enabled || closing) continue;
+                while (enabled && !closing)
                 {
-                    bool silent=(flags&2)!=0 || data==null;
-                    for(uint i=0;i<count;i++,data+=stride)
+                    int count = 0;
+                    uint flags = 0;
+                    byte* data = null;
+                    Check(((delegate* unmanaged[Stdcall]<nint,byte**,int*,uint*,ulong*,ulong*,int>)Method(capture,3))(capture,&data,&count,&flags,null,null));
+                    if (count == 0) break;
+                    try
                     {
-                        float mono=0;
-                        if(!silent)
-                        for(int c=0;c<channels;c++)
-                        {
-                            var p=data+c*(bits/8);
-                            mono+=tag==3 ? *(float*)p : bits switch
-                            {
-                                16=>*(short*)p/32768f,
-                                24=>((p[0]<<8)|(p[1]<<16)|(p[2]<<24))/2147483648f,
-                                _=>*(int*)p/2147483648f
-                            };
-                        }
-                        filtered+=alpha*(mono/channels-filtered);
-                        sum+=filtered*filtered;
+                        if (bass.PendingFrames + count > bufferFrames) bass.Publish(DateTime.UtcNow.Ticks);
+                        bass.Append((flags & 2) != 0 ? null : data, count, channels, stride, bits, tag == 3);
+                    }
+                    finally
+                    {
+                        Check(((delegate* unmanaged[Stdcall]<nint,int,int>)Method(capture,4))(capture,count));
                     }
                 }
-                finally { Check(((delegate* unmanaged[Stdcall]<nint,uint,int>)Method(capture,4))(capture,count)); }
-                float rms=(float)Math.Sqrt(sum/count);
-                peak=Math.Max(.02f,Math.Max(peak*.997f,rms));
-                level=Math.Clamp(rms/peak,0,1);
-                Volatile.Write(ref lastPacket,Environment.TickCount64);
+                bass.Publish(DateTime.UtcNow.Ticks);
             }
         }
         finally

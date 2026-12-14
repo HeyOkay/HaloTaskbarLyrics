@@ -109,6 +109,7 @@ internal sealed partial class NativeHost : IDisposable
                 nextMedia=now+750;
                 _=PollAsync();
             }
+            meter.Enable(Prefs.Visualizer && Snapshot?.Playing == true);
             widget.Tick();
             if(flyout.IsOpen) flyout.Tick();
             SetRate(Snapshot?.Playing == true || now<awakeThrough || widget.Animating || flyout.IsOpen || MenuWindow.IsPresented ? rate : 30);
@@ -127,7 +128,6 @@ internal sealed partial class NativeHost : IDisposable
             if (next?.Playing != Snapshot?.Playing) Wake();
             Snapshot=next;
             sincePoll.Restart();
-            meter.Enable(Prefs.Visualizer && next?.Playing==true);
             if(next?.Track.Key != key)
             {
                 Track=next?.Track;
