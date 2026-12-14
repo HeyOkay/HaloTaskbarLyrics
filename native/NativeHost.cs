@@ -43,6 +43,7 @@ internal sealed partial class NativeHost : IDisposable
     internal MediaSnapshot? Snapshot { get; private set; }
     internal TrackInfo? Track { get; private set; }
     internal bool ShowCaption { get; private set; }
+    internal YouTubePreview? VideoPreview { get; private set; }
     bool? rectangularArt;
     bool lyricsFound;
     internal List<LyricLine>? Lines { get; private set; }
@@ -134,6 +135,7 @@ internal sealed partial class NativeHost : IDisposable
             if(next?.Track.Key != key)
             {
                 Track=next?.Track;
+                VideoPreview = null;
                 key=Track?.Key;
                 rectangularArt = null;
                 lyricsFound = false;
@@ -148,6 +150,7 @@ internal sealed partial class NativeHost : IDisposable
                 // The same song can move between players without changing
                 // the lyric key. Refresh its source without losing sync.
                 Track = next.Track;
+                VideoPreview = null;
                 rectangularArt = null;
                 UpdateCaption();
                 Wake();
@@ -173,6 +176,8 @@ internal sealed partial class NativeHost : IDisposable
         if (!ReferenceEquals(track, Track) || App.Exiting) return null;
         if (image != null)
         {
+            if (YouTubePreview.Eligible(track, image))
+                (VideoPreview ??= new(track)).Observe();
             rectangularArt = image.Rectangular;
             UpdateCaption();
         }

@@ -100,6 +100,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         ReleasePress();
         hover = default;
         ++coverRequest;
+        CancelVideo();
     }
 
     void ResetContent()

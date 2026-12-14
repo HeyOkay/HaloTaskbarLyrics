@@ -10,6 +10,7 @@ internal static class MediaPresentationChecks
 
     internal static void Run()
     {
+        CheckYouTube();
         var song = new TrackInfo("A–B", "C—D", "Album", TimeSpan.FromMinutes(3), "Chrome");
         Check(song.DisplayName == "A-B - C-D" && song.Title == "C—D" && song.Key.Contains('–'), "Raw metadata");
         var line = LrcParser.Parse("[00:05.5]Hej‑ho – <00:05.8>hey—hey−")[0];
@@ -59,5 +60,41 @@ internal static class MediaPresentationChecks
             }
         }
         Console.WriteLine("OK display hyphens, video classification, source icon and artwork at 55/445px");
+    }
+
+    static void CheckYouTube()
+    {
+        const string id = "Abc-01_XyZ9";
+        foreach (var url in new[] { "https://www.youtube.com/watch?list=q&v=" + id + "&t=150",
+            "youtube.com/shorts/" + id, "https://m.youtube.com/live/" + id, "youtu.be/" + id + "?t=12" })
+            Check(YouTubeTab.VideoId(url) == id, "YouTube ID only");
+        foreach (var url in new[] { "https://youtube.com.example.org/watch?v=" + id,
+            "https://youtube.com@other.org/watch?v=" + id, "https://youtube.com/watch?v=../" + id,
+            "https://youtube.com/search?v=" + id, "https://youtube.com/watch?v=" + id + "x",
+            "https://other.org/?next=https://youtube.com/watch?v=" + id, "not a URL" })
+            Check(YouTubeTab.VideoId(url) == null, "Reject foreign URL and invalid ID");
+        Check(YouTubeTab.MatchesTitle("(2) A — B - YouTube - Google Chrome", "A - B"), "Video title");
+        Check(!YouTubeTab.MatchesTitle("A - B - Edge", "A - B") &&
+            !YouTubeTab.MatchesTitle("C - YouTube - Google Chrome", "A - B"), "Different tab");
+
+        static byte[] Frame(int width, int height, int inset, SKColor fill)
+        {
+            using var bitmap = new SKBitmap(width, height);
+            using var canvas = new SKCanvas(bitmap);
+            canvas.Clear(SKColors.Black);
+            using var paint = new SKPaint { Color = fill };
+            canvas.DrawRect(0, inset, width, height - 2 * inset, paint);
+            using var encoded = bitmap.Encode(SKEncodedImageFormat.Jpeg, 94);
+            return encoded.ToArray();
+        }
+        var source = MediaWatcher.Inspect(Frame(150, 83, 0, SKColors.Blue), "Chrome")!;
+        using var max = YouTubePreview.Verify(Frame(1280,720,0,SKColors.Blue), source, 445);
+        using var hq = YouTubePreview.Verify(Frame(480,360,45,SKColors.Blue), source, 445);
+        Check(max?.Large.Height == 250 && hq?.Large.Height == 250, "Wide HD and padded HQ preserve the entire frame");
+        using var different = YouTubePreview.Verify(Frame(1280,720,0,SKColors.Red), source, 445);
+        using var placeholder = YouTubePreview.Verify(Frame(120,90,0,SKColors.Blue), source, 445);
+        using var real43 = CoverArt.Decode(Frame(480,360,0,SKColors.Blue), 480, true);
+        Check(different == null && placeholder == null && real43?.Large.Height == 360, "Reject unrelated art without cropping real 4:3 video");
+        Console.WriteLine("OK local YouTube address filtering, video match, maxres and hq fallback");
     }
 }

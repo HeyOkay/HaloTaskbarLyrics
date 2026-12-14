@@ -7,6 +7,13 @@ internal sealed partial class NativeLyricsFlyout
 {
     TrackInfo? track;
     int coverRequest;
+    CancellationTokenSource? videoLoad;
+    void CancelVideo()
+    {
+        videoLoad?.Cancel();
+        videoLoad?.Dispose();
+        videoLoad = null;
+    }
     CoverArt? cover, formerCover;
     double coverSince, trackSince, toastUntil;
     string title = "", artist = "", player = "", toast = "";
@@ -23,6 +30,7 @@ internal sealed partial class NativeLyricsFlyout
         player = track == null ? "" : PlayerName(track.Source).Trim();
         LayoutSource();
         int request = ++coverRequest;
+        CancelVideo();
         SetCover(null);
         if (track != null) LoadCover(request, track);
     }
@@ -50,11 +58,22 @@ internal sealed partial class NativeLyricsFlyout
                 if (request != coverRequest) return;
                 if (art != null)
                 {
-                    if (art.Hash == own) continue;
-                    own = art.Hash;
-                    await Decode(art.Bytes, own);
-                    if (request != coverRequest) return;
-                    if (!song.Video && !art.Rectangular && art.Width < DisplaySize())
+                    bool changed = art.Hash != own;
+                    if (changed)
+                    {
+                        CancelVideo();
+                        own = art.Hash;
+                        await Decode(art.Bytes, own);
+                        if (request != coverRequest) return;
+                    }
+                    // The address bar can become available after SMTC, even
+                    // when the small image hasn't changed between polls.
+                    if (art.Rectangular && videoLoad == null && host.VideoPreview is { } video)
+                    {
+                        videoLoad = new();
+                        _ = FindVideo(video, art, videoLoad.Token);
+                    }
+                    else if (changed && !song.Video && !art.Rectangular && art.Width < DisplaySize())
                         _ = FindLarger(art);
                 }
                 else if (delay != 0 && own == null && !triedFallback && host.ShowCaption)
@@ -67,6 +86,24 @@ internal sealed partial class NativeLyricsFlyout
         catch (Exception ex) { Diag.Write("Cover: " + ex.Message); }
 
         int DisplaySize() => (int)Math.Ceiling(Box * fit * (monitor.Dpi == 0 ? 1 : monitor.Dpi / 96f));
+
+        async Task FindVideo(YouTubePreview video, MediaWatcher.CoverImage art, CancellationToken token)
+        {
+            try
+            {
+                var image = await video.LoadAsync(art, DisplaySize(), token);
+                if (image == null)
+                {
+                    if (!token.IsCancellationRequested && !video.HasId) CancelVideo();
+                    return;
+                }
+                if (token.IsCancellationRequested || request != coverRequest || art.Hash != own)
+                    image.Dispose();
+                else SetCover(image);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex) { Diag.Write("Video preview: " + ex.GetType().Name); }
+        }
 
         // A slow cover search must not delay retrying SMTC, or displace a
         // real thumbnail that arrived while the request was in flight.

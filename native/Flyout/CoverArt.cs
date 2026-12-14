@@ -7,7 +7,7 @@ internal sealed partial class CoverArt(SKBitmap large, SKBitmap small, SKBitmap?
 {
     internal SKBitmap Large => large;
 
-    internal static CoverArt? Decode(byte[] bytes, int displaySize)
+    internal static CoverArt? Decode(byte[] bytes, int displaySize, bool youtubeWide = false)
     {
         using var stream = new SKMemoryStream(bytes);
         using var codec = SKCodec.Create(stream);
@@ -19,13 +19,66 @@ internal sealed partial class CoverArt(SKBitmap large, SKBitmap small, SKBitmap?
         using var image = SKBitmap.Decode(codec, new SKImageInfo(size.Width, size.Height));
         if (image == null) return null;
         int target = Math.Clamp(displaySize, 64, 1024);
-        var full = Resize(image, target);
+        using var unboxed = youtubeWide ? RemovePadding(image) : null;
+        var full = Resize(unboxed ?? image, target);
         if (full == null) return null;
         var preview = Resize(full, Math.Max(64, (int)Math.Ceiling(target * (44d / 356))));
         if (preview == null) { full.Dispose(); return null; }
         // A tiny colour wash extends behind a wide or vertical frame. This
         // avoids black bars and keeps all four edges of the video visible.
         return new(full, preview, full.Width == full.Height ? null : Resize(preview, 8));
+    }
+
+    // hqdefault can be a 16:9 picture inside a 4:3 JPEG. Only discard
+    // verified black padding when the player itself supplied a wide image.
+    static SKBitmap? RemovePadding(SKBitmap image)
+    {
+        int w = image.Width, h = image.Height;
+        if (w * 3 != h * 4 || h < 90) return null;
+        int padding = h / 8;
+        for (int y = 0; y < padding - 2; y += 2)
+            if (!BlackRow(y) || !BlackRow(h - 1 - y)) return null;
+        var frame = new SKBitmap();
+        if (image.ExtractSubset(frame, new SKRectI(0, padding, w, h - padding))) return frame;
+        frame.Dispose();
+        return null;
+
+        bool BlackRow(int y)
+        {
+            int sum = 0;
+            for (int x = 0; x < w; x += 3)
+            {
+                var p = image.GetPixel(x, y);
+                sum += p.Red + 2 * p.Green + p.Blue;
+            }
+            return sum <= (w + 2) / 3 * 4 * 12;
+        }
+    }
+
+    // Compare low-frequency colour blocks. The player thumbnail can be
+    // blurred, JPEG-compressed and a pixel or two narrower than 16:9.
+    internal bool Matches(SKBitmap original)
+    {
+        if (Math.Abs((double)original.Width / original.Height - (double)large.Width / large.Height) > .08)
+            return false;
+        using var a = Sample(original);
+        using var b = Sample(large);
+        if (a == null || b == null) return false;
+        long error = 0;
+        for (int y = 0; y < 9; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                var p = a.GetPixel(x, y);
+                var q = b.GetPixel(x, y);
+                error += Math.Abs(p.Red - q.Red) + Math.Abs(p.Green - q.Green) + Math.Abs(p.Blue - q.Blue);
+            }
+        return error <= 16 * 9 * 3 * 20;
+
+        static SKBitmap? Sample(SKBitmap bitmap)
+        {
+            using var reduced = Resize(bitmap, 32);
+            return reduced?.Resize(new SKImageInfo(16, 9), new SKSamplingOptions(SKFilterMode.Linear));
+        }
     }
 
     static SKBitmap? Resize(SKBitmap source, int target)
