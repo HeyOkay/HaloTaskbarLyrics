@@ -138,6 +138,12 @@ internal sealed partial class NativeHost : IDisposable
             int selection = Media.SelectionVersion;
             var next=await Media.PollAsync();
             if(App.Exiting || selection != Media.SelectionVersion) return;
+            if (Media.WaitingForSource)
+            {
+                // Preserve the clock, lyrics and artwork until the next track arrives.
+                nextMedia = Environment.TickCount64 + 100;
+                return;
+            }
             meter.SelectSource(next?.Track.Source, Media.Manual);
             if (VideoPreview?.Site != null && !ShowCaption) UpdateCaption();
             if (next?.Playing != Snapshot?.Playing) Wake();

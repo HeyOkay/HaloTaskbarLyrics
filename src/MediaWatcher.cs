@@ -22,6 +22,39 @@ internal interface IBrowserTabs
     Task<bool> SendAsync(BrowserTabId tab, string action, double position);
 }
 
+// SMTC can remove a player for a single poll between tracks. Only commit
+// the candidate once it is safe to switch both presentation and controls.
+internal sealed class SourceTransition
+{
+    const int GraceMs = 1600;
+    internal MediaSnapshot? Last { get; private set; }
+    long? since;
+    internal bool Waiting => since.HasValue;
+
+    internal void Reset()
+    {
+        Last = null;
+        since = null;
+    }
+
+    internal bool Accept(MediaSnapshot? candidate, bool missingPin, long now)
+    {
+        if (Last is { } previous)
+        {
+            bool same = candidate != null && previous.Track.Tab == candidate.Track.Tab &&
+                previous.Track.Source == candidate.Track.Source;
+            if (missingPin || (!same && candidate?.Playing != true))
+            {
+                since ??= now;
+                if (now - since.Value < GraceMs) return false;
+            }
+        }
+        since = null;
+        Last = candidate;
+        return true;
+    }
+}
+
 public sealed record MediaSnapshot(TrackInfo Track, TimeSpan Position, bool Playing, double Rate, bool HasTimeline)
 {
     /// <summary>Что плеер разрешает делать через Windows (кнопки в панели с текстом).</summary>
@@ -51,6 +84,9 @@ public sealed class MediaWatcher
     string? _lastSource;
     string? _lastTitle;   // название трека последнего плеера — чтобы на паузе найти именно его вкладку
     Session? _pinned;
+    string? pinnedSource;
+    readonly SourceTransition transition = new();
+    internal bool WaitingForSource => transition.Waiting;
     internal IBrowserTabs? BrowserTabs { get; set; }
     BrowserTabId? pinnedTab, activeTab;
     int _sessionVersion;
@@ -109,7 +145,9 @@ public sealed class MediaWatcher
         if (player != null && session == null && player.Tab == null) return false;
         if (session != null && _mgr?.GetSessions().Contains(session) != true) return false;
         SelectionVersion++;
+        transition.Reset();
         _pinned = session;
+        pinnedSource = session == null ? null : player!.Source;
         pinnedTab = player?.Tab;
         return true;
     }
@@ -125,26 +163,22 @@ public sealed class MediaWatcher
         if (pinnedTab is { } pin)
         {
             var picked = Array.Find(tabs, t => t.Track.Tab == pin);
-            if (picked != null) return FromTab(picked);
-            pinnedTab = null;
+            if (picked != null) return Commit(picked, null);
         }
         var s = await PickSessionAsync();
         if (selection != SelectionVersion) return null;
-        if (_pinned == null && tabs.Length > 0 &&
+        if ((_pinned == null || !_pinned.Equals(s)) && tabs.Length > 0 &&
             (s == null || s.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing))
         {
-            var active = Array.Find(tabs, t => t.Playing);
-            if (active != null || s == null) return FromTab(active ?? tabs[0]);
+            var active = Array.Find(tabs, t => t.Playing) ??
+                (activeTab != null ? Array.Find(tabs, t => t.Track.Tab == activeTab) : null);
+            if (active != null || s == null) return Commit(active ?? tabs[0], null);
         }
-        activeTab = null;
-        if (s == null) { _session = null; return null; }
+        if (s == null) return Commit(null, null);
 
         var props = await s.TryGetMediaPropertiesAsync();
-        if (selection != SelectionVersion || props == null || string.IsNullOrWhiteSpace(props.Title)) return null;
-        if (!s.Equals(_session)) _sessionVersion++;
-        _session = s;
-        _lastSource = s.SourceAppUserModelId;
-        _lastTitle = props.Title.Trim();
+        if (selection != SelectionVersion) return null;
+        if (props == null || string.IsNullOrWhiteSpace(props.Title)) return Commit(null, s);
 
         var tl = s.GetTimelineProperties();
         var pb = s.GetPlaybackInfo();
@@ -168,7 +202,7 @@ public sealed class MediaWatcher
         var artist = string.IsNullOrWhiteSpace(props.Artist) ? props.AlbumArtist ?? "" : props.Artist;
         var track = new TrackInfo(artist.Trim(), props.Title.Trim(), props.AlbumTitle ?? "", dur, s.SourceAppUserModelId)
         {
-            SessionVersion = _sessionVersion,
+            SessionVersion = _sessionVersion + (s.Equals(_session) ? 0 : 1),
             Video = (props.PlaybackType ?? pb?.PlaybackType) == global::Windows.Media.MediaPlaybackType.Video
         };
         var c = pb?.Controls;
@@ -176,15 +210,34 @@ public sealed class MediaWatcher
             c.IsPlayPauseToggleEnabled || c.IsPlayEnabled || c.IsPauseEnabled,
             c.IsPreviousEnabled, c.IsNextEnabled, c.IsPlaybackPositionEnabled && hasTimeline,
             c.IsShuffleEnabled, c.IsRepeatEnabled, pb!.IsShuffleActive, pb.AutoRepeatMode);
-        return new MediaSnapshot(track, pos, playing, rate, hasTimeline) { Controls = controls };
+        return Commit(new MediaSnapshot(track, pos, playing, rate, hasTimeline) { Controls = controls }, s);
     }
 
-    MediaSnapshot FromTab(MediaSnapshot snapshot)
+    MediaSnapshot? Commit(MediaSnapshot? snapshot, Session? session)
     {
-        if (activeTab != snapshot.Track.Tab) _sessionVersion++;
-        activeTab = snapshot.Track.Tab;
-        _session = null;
-        return snapshot with { Track = snapshot.Track with { SessionVersion = _sessionVersion } };
+        var tab = snapshot?.Track.Tab;
+        bool missingPin = pinnedTab != null && tab != pinnedTab || _pinned != null && !_pinned.Equals(session);
+        if (snapshot != null && tab != null)
+        {
+            int version = _sessionVersion + (activeTab != tab ? 1 : 0);
+            snapshot = snapshot with { Track = snapshot.Track with { SessionVersion = version } };
+        }
+        if (!transition.Accept(snapshot, missingPin, Environment.TickCount64)) return transition.Last;
+        if (missingPin)
+        {
+            _pinned = null;
+            pinnedSource = null;
+            pinnedTab = null;
+        }
+        activeTab = tab;
+        _session = snapshot == null ? null : session;
+        if (snapshot != null)
+        {
+            _sessionVersion = snapshot.Track.SessionVersion;
+            _lastSource = snapshot.Track.Source;
+            _lastTitle = snapshot.Track.Title;
+        }
+        return snapshot;
     }
 
     // ---------------- Управление плеером (кнопки панели с текстом) ----------------
@@ -193,7 +246,7 @@ public sealed class MediaWatcher
     async Task<bool> Command(string name, Func<GlobalSystemMediaTransportControlsSession, IAsyncOperation<bool>> command,
         double position = 0)
     {
-        if (pinnedTab != null && activeTab != pinnedTab || _pinned != null && !_pinned.Equals(_session)) return false;
+        if (WaitingForSource || pinnedTab != null && activeTab != pinnedTab || _pinned != null && !_pinned.Equals(_session)) return false;
         if (activeTab is { } tab)
             return BrowserTabs != null && (name is "play" or "pause" or "next" or "previous" or "seek") &&
                 await BrowserTabs.SendAsync(tab, name, position);
@@ -419,7 +472,13 @@ public sealed class MediaWatcher
         if (_pinned != null)
         {
             if (sessions.Contains(_pinned)) return _pinned;
-            _pinned = null;
+            // Some desktop players recreate the session for every song. A
+            // browser app ID alone can never identify a particular tab.
+            if (pinnedSource is { } source && !MediaPresentation.Browser(source))
+            {
+                var matching = sessions.Where(x => x.SourceAppUserModelId == source).Take(2).ToArray();
+                if (matching.Length == 1) return _pinned = matching[0];
+            }
         }
         static bool Playing(GlobalSystemMediaTransportControlsSession x) =>
             x.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;

@@ -8,6 +8,31 @@ internal static class MediaPresentationChecks
         if (!success) throw new Exception(message);
     }
 
+    static void CheckTrackChange()
+    {
+        var g = new SourceTransition();
+        MediaSnapshot Song(string source, string title, bool playing) =>
+            new(new TrackInfo("", title, "", TimeSpan.FromMinutes(3), source), TimeSpan.Zero, playing, 1, true);
+        var first = Song("YandexMusic", "A", true);
+        var next = Song("YandexMusic", "B", true);
+        var other = Song("Chrome", "Video", false);
+        Check(g.Accept(first,false,0) && !g.Accept(other,false,500) && g.Waiting && g.Last == first &&
+            g.Accept(next,false,591) && !g.Waiting && g.Last == next, "91 ms Yandex gap never promotes paused Chrome");
+        Check(g.Accept(next with { Playing = false },false,600), "Real pause is immediate");
+        Check(!g.Accept(null,false,700) && !g.Accept(other,false,2100) && g.Accept(other,false,2300),
+            "Empty metadata and fallback share a bounded timeout");
+        Check(g.Accept(first,false,2400) && g.Accept(other with { Playing = true },false,2410),
+            "A new playing source wins immediately in automatic mode");
+        Check(!g.Accept(first,true,2500) && g.Waiting, "Missing manual source gets time to return");
+        g.Reset();
+        Check(g.Accept(other,false,2501) && !g.Waiting, "Manual selection bypasses transition");
+        var tab = new BrowserTabId(2,Guid.NewGuid());
+        var pinned = other with { Track = other.Track with { Tab = tab } };
+        Check(g.Accept(pinned with { Playing = true },false,2600) && !g.Accept(other,true,2610) &&
+            g.Accept(pinned,false,2700), "Pinned tab survives a temporary gap");
+        Console.WriteLine("OK media transitions, paused fallback, manual selection and recovery");
+    }
+
     static void CheckPlayers()
     {
         var a = new MediaWatcher.Player(null!, "Chrome", "Same song", false, false, "Artist");
@@ -46,6 +71,7 @@ internal static class MediaPresentationChecks
 
     internal static void Run()
     {
+        CheckTrackChange();
         CheckPlayers();
         CheckYouTube();
         foreach (var (url, name) in new[] {
