@@ -20,10 +20,11 @@ public sealed record TrackInfo(string Artist, string Title, string Album, TimeSp
 }
 
 internal readonly record struct BrowserTabId(long Profile, Guid Document);
+internal readonly record struct BrowserLike(BrowserTabId Tab, string Key, bool Liked);
 internal interface IBrowserTabs
 {
     MediaSnapshot[] Read();
-    Task<bool> SendAsync(BrowserTabId tab, string action, double position);
+    Task<bool> SendAsync(BrowserTabId tab, string action, double position, string? likeKey = null);
 }
 
 // SMTC can remove a player for a single poll between tracks. Only commit
@@ -73,6 +74,7 @@ internal sealed class SourceTransition
 
 public sealed record MediaSnapshot(TrackInfo Track, TimeSpan Position, bool Playing, double Rate, bool HasTimeline)
 {
+    internal BrowserLike? Like { get; init; }
     /// <summary>Что плеер разрешает делать через Windows (кнопки в панели с текстом).</summary>
     public MediaControlsInfo Controls { get; init; } = MediaControlsInfo.None;
 }
@@ -141,6 +143,7 @@ public sealed class MediaWatcher
         var match = tab.Track;
         return windows with
         {
+            Like = tab.Like,
             Track = windows.Track with { Site = match.Site, YouTubeId = match.YouTubeId,
                 Video = match.Video, MatchedTab = match.Tab },
             // During a skip, SMTC can publish another tab's old title with
@@ -327,6 +330,14 @@ public sealed class MediaWatcher
 
     public Task<bool> NextAsync() => Command("next", s => s.TrySkipNextAsync());
     public Task<bool> PreviousAsync() => Command("previous", s => s.TrySkipPreviousAsync());
+    internal Task<bool> ToggleBrowserLikeAsync(BrowserLike expected)
+    {
+        // A matched Chrome tab may supply a like button even when Windows
+        // still owns transport. Never send a like to a substitute session.
+        if (WaitingForSource || BrowserTabs == null || transition.Last?.Like != expected ||
+            transition.Last.Track.Identity != expected.Tab) return Task.FromResult(false);
+        return BrowserTabs.SendAsync(expected.Tab, expected.Liked ? "unlike" : "like", 0, expected.Key);
+    }
     public Task<bool> SetShuffleAsync(bool on) => Command("shuffle " + on, s => s.TryChangeShuffleActiveAsync(on));
     public Task<bool> SetRepeatAsync(global::Windows.Media.MediaPlaybackAutoRepeatMode mode) =>
         Command("repeat " + mode, s => s.TryChangeAutoRepeatModeAsync(mode));

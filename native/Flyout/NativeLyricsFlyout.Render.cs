@@ -231,12 +231,14 @@ internal sealed partial class NativeLyricsFlyout
         foreach (var b in Buttons)
         {
             bool enabled = Enabled(b.Button);
+            if (b.Button == Target.Like && likeTarget == null) continue;
             if (!enabled && b.Button is Target.Shuffle or Target.Repeat) continue;
             bool over = b.Button == hover;
             float press = pressScale[(int)b.Button];
             string glyph = b.Button switch
             {
                 Target.Share => "\uE72D", Target.Shuffle => "\uE8B1", Target.Previous => "\uE892",
+                Target.Like => "\uEB51",
                 Target.Play => Playing ? "\uE769" : OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "\uF5B0" : "\uE768",
                 Target.Next => "\uE893", _ => Repeat == RepeatMode.Track ? "\uE8ED" : "\uE8EE"
             };
@@ -258,7 +260,16 @@ internal sealed partial class NativeLyricsFlyout
                     : SKColors.White.WithAlpha(pressed == b.Button ? (byte)38 : (byte)20);
                 canvas.DrawRoundRect(SKRect.Create(-16, -16, 32, 32), 6, 6, ink);
             }
-            Label(canvas, glyph, icons, b.Button == Target.Play ? 13 : 16,
+            if (b.Button == Target.Like)
+            {
+                float fill = Smooth(likeFill);
+                float opacity = likeBusy ? .68f : 1;
+                canvas.Scale(1 + .09f * MathF.Sin(fill * MathF.PI));
+                if (fill < 1) Label(canvas, glyph, icons, 16, 0, 0,
+                    Alpha(over ? accent : foreground, (1 - fill) * opacity), true, over);
+                if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill * opacity), true, true);
+            }
+            else Label(canvas, glyph, icons, b.Button == Target.Play ? 13 : 16,
                 b.Button == Target.Play && !Playing ? 1 : 0, 0, Alpha(color, alpha), true, illuminated);
             if (active)
             {
@@ -314,7 +325,8 @@ internal sealed partial class NativeLyricsFlyout
 
     void UpdateTip()
     {
-        if ((hover != Target.Source && hover is < Target.Share or > Target.Repeat or Target.Progress) ||
+        if ((hover != Target.Source && hover is < Target.Share or > Target.Like or Target.Progress) ||
+            (hover == Target.Like && !Enabled(Target.Like)) ||
             pressed != Target.None || now - hoverSince < .55)
         {
             tip?.Hide();
@@ -327,6 +339,8 @@ internal sealed partial class NativeLyricsFlyout
             Target.Source => "choosePlayer",
             Target.Share => "share", Target.Shuffle => "shuffle", Target.Previous => "previous",
             Target.Play => Playing ? "pause" : "play", Target.Next => "next",
+            Target.Like when track?.Site == "VK Music" => likeTarget?.Liked == true ? "vkRemove" : "vkAdd",
+            Target.Like => likeTarget?.Liked == true ? "unlike" : "like",
             _ => Repeat switch { RepeatMode.List => "repeatAll", RepeatMode.Track => "repeatOne", _ => "repeatOff" }
         };
         var (x, y) = FramePosition;

@@ -7,11 +7,11 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Scroll, Source, Player, ClosePlayers, Lyric }
+    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Like, Scroll, Source, Player, ClosePlayers, Lyric }
     readonly (Target Button, float X, float Y)[] Buttons =
     [
         (Target.Share, 352, 34), (Target.Shuffle, 107, 110), (Target.Previous, 145, 110),
-        (Target.Play, 190, 110), (Target.Next, 235, 110), (Target.Repeat, 273, 110)
+        (Target.Play, 190, 110), (Target.Next, 235, 110), (Target.Repeat, 273, 110), (Target.Like, 311, 110)
     ];
     const float BarLeft = 54, BarWidth = 272;
     float BarY = 74;
@@ -28,6 +28,7 @@ internal sealed partial class NativeLyricsFlyout
         for (int i=1; i<Buttons.Length; i++)
         {
             float left = origin + (i-1)*column + (i>3 ? middle-column : 0);
+            if (Buttons[i].Button == Target.Like && !Controls.CanRepeat) left -= column;
             float size = i==3 ? Px(40) : Px(32);
             float center=left + MathF.Round(((i==3 ? middle : column)-size) / 2) + size/2;
             Buttons[i]=(Buttons[i].Button, center/scale, y);
@@ -68,6 +69,7 @@ internal sealed partial class NativeLyricsFlyout
         Target.Play => Controls.CanPlayPause,
         Target.Next => Controls.CanNext,
         Target.Repeat => Controls.CanRepeat,
+        Target.Like => likeTarget != null && !likeBusy && !host.Media.WaitingForSource,
         Target.Progress or Target.Lyric => CanSeek,
         Target.Scroll => CanScroll,
         _ => true
@@ -141,6 +143,7 @@ internal sealed partial class NativeLyricsFlyout
     protected override void OnMouseDown(float x, float y)
     {
         pressed = Hit(x / fit, y / fit - playerY, out pressLine);
+        pressedLike = pressed == Target.Like ? likeTarget : null;
         if (pressed == Target.None) return;
         hover = pressed;
         if (Dragging) dragFraction = FractionAt(x / fit);
@@ -192,6 +195,7 @@ internal sealed partial class NativeLyricsFlyout
             case Target.Share: Share(); break;
             case Target.Previous: Command(host.Media.PreviousAsync); break;
             case Target.Next: Command(host.Media.NextAsync); break;
+            case Target.Like: ToggleLike(); break;
             case Target.Play: PlayPause(); break;
             case Target.Shuffle:
                 bool shuffle = !Shuffle;

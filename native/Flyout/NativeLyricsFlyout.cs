@@ -121,6 +121,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         artistLabel.Clear();
         chevron = default;
         sourceCaption = default;
+        ResetLike();
         ClearPlayers();
         track = null;
         coverProgress = expansion = boxHeight = contentHeight = thumb = knob = lyricAlpha = 0;
@@ -191,6 +192,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         glowLevel = pulse.Glow;
         glowSeconds = NativeWidget.GlowSeconds;
         UpdateTrack(opening);
+        UpdateLike(dt);
         bool labelsMoving = titleLabel.Advance(now) | artistLabel.Advance(now);
         bool arrowMoving = chevron.Advance(choosing, now);
         if (choosing && !loadingPlayers && now >= refreshPlayersAt) RefreshPlayers();
