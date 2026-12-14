@@ -83,7 +83,7 @@ internal sealed partial class NativeLyricsFlyout
             return Target.Source;
         if (choosing && y < 0)
         {
-            if (pickerAlpha > .25f && Math.Abs(x - CloseX) <= 14 && Math.Abs(y - pickerTop - 21) <= 14)
+            if (pickerAlpha > .25f && CloseBounds.Contains(x, y - pickerTop))
                 return Target.ClosePlayers;
             index = PlayerAt(x, y);
             return index >= 0 ? Target.Player : Target.None;

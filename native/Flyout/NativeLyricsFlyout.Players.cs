@@ -9,7 +9,7 @@ internal sealed partial class NativeLyricsFlyout
     readonly Dictionary<string, SKBitmap?> playerIcons = new(StringComparer.OrdinalIgnoreCase);
     int playerIconSize;
     int DesiredIconSize => Math.Clamp((int)MathF.Round(18 * Scale * fit, MidpointRounding.AwayFromZero), 1, 256);
-    float nameShift, detailShift, countShift;
+    float nameShift, detailShift, countShift, headingShift, closeShift;
     const float TabIndent = 22, NameOffset = 42;
     const float TabRight = PanelWidth - Pad - PlayerListLayout.Gap - 12;
     const float TabWidth = TabRight - (Pad + TabIndent + NameOffset);
@@ -26,7 +26,10 @@ internal sealed partial class NativeLyricsFlyout
     float sourceLeft, topLeft, bottomLeft;
     const float PlayerStep = PlayerListLayout.Step;
     const int VisiblePlayers = PlayerListLayout.Limit;
-    const float CloseX = PanelWidth - Pad - 20;
+    // The top edge of the material is at -Pad in picker coordinates.
+    const float HeaderY = (PlayerListLayout.AutoTop - Pad) / 2;
+    const string CloseGlyph = "\uE711";
+    static readonly SKRect CloseBounds = SKRect.Create(PanelWidth - Pad - 20 - 14, HeaderY - 14, 28, 28);
     readonly float[] rowHover = new float[VisiblePlayers + 1], rowPress = new float[VisiblePlayers + 1];
 
     internal void ShowPlayers()
@@ -46,12 +49,13 @@ internal sealed partial class NativeLyricsFlyout
 
     // Measure visible letters rather than centring the font's full line box.
     // Keep a common baseline for names with and without descenders.
-    float PickerShift(SKTypeface face, float size, bool digits = false)
+    float PickerShift(SKTypeface face, float size, string? sample = null)
     {
         const float em = 1024;
         using var font = new SKFont(face, em) { Hinting = SKFontHinting.None };
-        font.MeasureText(digits ? "0" : "H", out var cap);
-        font.MeasureText(digits ? "0" : "x", out var lower);
+        font.MeasureText(sample ?? "H", out var cap);
+        if (sample != null) return -cap.MidY * size / em - BaselineOffset(face, size);
+        font.MeasureText("x", out var lower);
         return -(cap.MidY + lower.MidY) * size / (2 * em) - BaselineOffset(face, size);
     }
 
@@ -109,7 +113,9 @@ internal sealed partial class NativeLyricsFlyout
         {
             nameShift = PickerShift(titleFace, 13);
             detailShift = PickerShift(textFace, 11);
-            countShift = PickerShift(textFace, 11, digits: true);
+            countShift = PickerShift(textFace, 11, "0");
+            headingShift = PickerShift(titleFace, 16, L.S("choosePlayer"));
+            closeShift = PickerShift(icons, 11, CloseGlyph);
             chromeOpen = true;
             foldTime = 1;
             firstPlayer = 0;
@@ -273,13 +279,13 @@ internal sealed partial class NativeLyricsFlyout
         canvas.Save();
         canvas.ClipRect(SKRect.Create(0, -boxHeight, PanelWidth, boxHeight));
         canvas.Translate(0, pickerTop);
-        Label(canvas, L.S("choosePlayer"), titleFace, 16, Pad + 12, 21, Alpha(foreground, alpha));
+        Label(canvas, L.S("choosePlayer"), titleFace, 16, Pad + 12, HeaderY + headingShift, Alpha(foreground, alpha));
         if (closeHover > 0)
         {
             ink.Color = Alpha(foreground, alpha * closeHover * (pressed == Target.ClosePlayers ? .13f : .07f));
-            canvas.DrawRoundRect(SKRect.Create(CloseX - 14, 7, 28, 28), 8, 8, ink);
+            canvas.DrawRoundRect(CloseBounds, 8, 8, ink);
         }
-        Label(canvas, "\uE711", icons, 11, CloseX, 21, Alpha(Mix(muted, foreground, closeHover), alpha), true);
+        Label(canvas, CloseGlyph, icons, 11, CloseBounds.MidX, HeaderY + closeShift, Alpha(Mix(muted, foreground, closeHover), alpha), true);
         DrawChoice(canvas, null, 0, PlayerListLayout.AutoCenter, alpha);
         float bottom = PlayerListLayout.Start + list.ViewHeight(playerRows);
         canvas.Save();
