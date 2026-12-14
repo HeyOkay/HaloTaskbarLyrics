@@ -109,7 +109,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
             outgoing.Dispose();
             outgoing = null;
         }
-        Animating = outgoing != null || current != null && seconds - current.Entered < LetterWave.Window;
+        Animating = outgoing != null || current != null && seconds - current.Entered < 1.16;
         if (opacity <= 0 || available < 12 * scale || current == null && outgoing == null) return;
         if (outgoing != null) Draw(outgoing, true);
         if (current != null) Draw(current, false);
@@ -126,7 +126,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 {
                     line.Mask = new(line.Text, NativeFonts.Resolve(NativeSettings.DisplayFont(prefs), prefs.Bold),
                         (float)Math.Clamp(prefs.FontSize, 8, 96), scale, available - 2 * scale,
-                        prefs.LetterFx && seconds - line.Entered < LetterWave.Window);
+                        prefs.LetterFx && seconds - line.Entered < 1.16);
                 }
                 catch (Exception ex)
                 {
@@ -175,13 +175,13 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 using var gradient = palette.Fill(x, mask.Width, line.Fill, sung, dim);
                 ink.Shader = gradient;
                 ink.Color = SKColors.White.WithAlpha(Alpha(alpha));
-                if (letters && age < LetterWave.Window)
+                if (letters && age < 1.16)
                 {
                     dimInk.Color = dim.WithAlpha(Alpha(alpha * dim.Alpha / 255));
                     var soft = Blur(blur * scale);
                     layer.ImageFilter = soft;
                     if (soft != null) canvas.SaveLayer(layer);
-                    try { mask.Letters(canvas, x, y, ink, dimInk, age, prefs.LetterStyle == "rise", scale); }
+                    try { mask.Letters(canvas, x, y, ink, dimInk, age * 1000, prefs.LetterStyle == "rise", scale); }
                     finally { if (soft != null) canvas.Restore(); }
                 }
                 else

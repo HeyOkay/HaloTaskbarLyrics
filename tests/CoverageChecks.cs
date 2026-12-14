@@ -7,7 +7,7 @@ internal static class CoverageChecks
     {
         ControlGlowChecks.Run();
         CheckMovingHue();
-        CheckLetterWave();
+        CheckLyricEntrance();
         using var paint=new SKPaint { IsAntialias=true,Color=SKColors.White,StrokeWidth=1.25f };
         using var outline=new SmoothOutline();
         using var ink=new SmoothInk();
@@ -72,7 +72,7 @@ internal static class CoverageChecks
                 c.Clear(SKColors.Transparent);
                 c.Translate(64,64);
                 paint.Shader=gradient;
-                if(individual) active.Letters(c,-18,0,paint,paint,1.15,false,1);
+                if(individual) active.Letters(c,-18,0,paint,paint,1150,false,1);
                 else active.Draw(c,-18,0,paint);
                 paint.Shader=null;
                 c.ResetMatrix();
@@ -91,31 +91,24 @@ internal static class CoverageChecks
         Console.WriteLine("OK native ring area, grayscale type, cached glyphs, lyric masks and glow falloff at 100–300% DPI");
     }
 
-    static void CheckLetterWave()
+    static void CheckLyricEntrance()
     {
         foreach (bool rise in new[] { false, true })
-        foreach (int count in new[] { 1, 8, 24, 60, 128 })
         {
-            var wave = new LetterWave(count, rise);
-            int previousArrival = -1;
-            for (int i = 0; i < count; i++)
+            var single = new LyricEntrance(320, 24, false);
+            float step = (rise ? .7f : .5f) / 24;
+            if (single.Sample(320, 80, 85, 7, rise) != (.25f, 7 * step))
+                throw new Exception("Original single-line timing changed");
+            var block = new LyricEntrance(320, 24, true);
+            foreach (int x in new[] { -30, 0, 30 })
             {
-                var previous = wave.At(0, i);
-                int arrival = -1;
-                for (int ms = 1; ms <= 1200; ms++)
-                {
-                    var sample = wave.At(ms / 1000d, i);
-                    if (sample.Offset < 0 || sample.Offset > previous.Offset || sample.Reveal < previous.Reveal)
-                        throw new Exception("Letter crossed the baseline or reversed direction");
-                    if (sample.Offset == 0 && arrival < 0) arrival = ms;
-                    previous = sample;
-                }
-                if (arrival <= previousArrival || wave.At(LetterWave.Window, i) != (0f, 1f, true))
-                    throw new Exception($"Letter wave timing at {i}/{count}");
-                previousArrival = arrival;
+                var upper = block.Sample(320, 155 + x, 160 + x, 11, rise);
+                var lower = block.Sample(80, 36 + x, 40 + x, 1, rise);
+                if (upper != lower || lower.Delay <= 0 || lower.Delay >= 23 * step)
+                    throw new Exception("Wrapped lyric restarted its entrance at the second margin");
             }
         }
-        Console.WriteLine("OK staggered letters stop at the baseline without overshoot for 1–128 glyphs");
+        Console.WriteLine("OK original single-line timing and one horizontal wave across centred wraps");
     }
 
     static void CheckMovingHue()

@@ -18,9 +18,9 @@
     <Compile Include="../native/SmoothInk.cs" />
     <Compile Include="../native/Win32Loop.cs" />
     <Compile Include="../native/Flyout/LyricScroll.cs" />
+    <Compile Include="../native/Flyout/LyricEntrance.cs" />
     <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />
-    <Compile Include="../native/Widget/LetterWave.cs" />
     <Compile Include="../native/Widget/LyricGlow.cs" />
     <Compile Include="../native/Widget/GlowRaster.cs" />
     <Compile Include="../native/Widget/ControlGlow.cs" />

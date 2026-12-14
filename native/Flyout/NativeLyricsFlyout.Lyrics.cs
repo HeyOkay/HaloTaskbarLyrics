@@ -7,11 +7,12 @@ namespace TaskbarLyrics;
 internal sealed partial class NativeLyricsFlyout
 {
     const float TextSize = 21, NormalScale = 18f / TextSize, TextWidth = 332, Step = 46;
-    readonly record struct Part(string Text, float Start, float Width, int FirstLetter);
-    sealed class Row(float top, float height, float width, Part[] parts, int letters)
+    readonly record struct Part(string Text, float Start, float Width, int Letters);
+    sealed class Row(float top, float height, float width, Part[] parts)
     {
         internal readonly Part[] Parts = parts;
-        internal readonly int Letters = Math.Max(1, letters);
+        internal readonly LyricEntrance Entrance = new(Math.Max(1, parts.Max(p => p.Width)),
+            Math.Max(1, parts.Max(p => p.Letters)), parts.Length > 1);
         internal readonly float Width = Math.Max(1, width), Center = top + height / 2, Bottom = top + height;
         internal float Opacity = .3f;
         internal double LeftAt = double.NegativeInfinity;
@@ -83,7 +84,6 @@ internal sealed partial class NativeLyricsFlyout
             string text = string.IsNullOrWhiteSpace(line.Text) ? "♪" : line.Text.Trim();
             List<Part> parts = [];
             float width = 0;
-            int order = 0;
             while (text.Length > 0)
             {
                 int end = FitText(text, lyricsFace, TextSize, TextWidth);
@@ -95,13 +95,12 @@ internal sealed partial class NativeLyricsFlyout
                 }
                 string run = text[..end].TrimEnd();
                 float w = Measure(run, lyricsFace, TextSize);
-                parts.Add(new(run, width, w, order));
-                order += VisibleCount(run);
+                parts.Add(new(run, width, w, VisibleCount(run)));
                 width += w;
                 text = text[end..].TrimStart();
             }
             float height = Math.Max(Step, leading * parts.Count + 10);
-            rows.Add(new Row(top, height, width, [.. parts], order));
+            rows.Add(new Row(top, height, width, [.. parts]));
             top += height;
         }
         if (rows.Count > 0)
