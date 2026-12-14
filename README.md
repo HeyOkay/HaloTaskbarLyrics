@@ -75,6 +75,8 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
   track.
 - **Player selection.** Click the source next to the speaker or press `P` in the panel.
   Select a player with the mouse or use the arrow keys and Enter. Esc closes the list.
+  Expand or collapse Chrome with a click or the right and left arrow keys.
+  Each entry is a media session reported by Windows. Tabs sharing one session appear together.
   Automatic selection resumes when the session closes or the widget restarts.
   Run `HaloTaskbarLyrics.exe --players` to open the list directly.
 - **Local lyrics.** Save `Artist - Title.lrc` in `Documents\Lyrics` or a subfolder.

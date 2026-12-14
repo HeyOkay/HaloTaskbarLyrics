@@ -18,6 +18,7 @@
     <Compile Include="../native/SmoothInk.cs" />
     <Compile Include="../native/Win32Loop.cs" />
     <Compile Include="../native/Flyout/LyricScroll.cs" />
+    <Compile Include="../native/Flyout/PlayerTree.cs" />
     <Compile Include="../native/Flyout/LyricEntrance.cs" />
     <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />

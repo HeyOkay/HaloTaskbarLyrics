@@ -8,8 +8,29 @@ internal static class MediaPresentationChecks
         if (!success) throw new Exception(message);
     }
 
+    static void CheckPlayers()
+    {
+        var a = new MediaWatcher.Player(null!, "Chrome", "Same song", false, false, "Artist");
+        var b = a with { Selected = true, Playing = true };
+        var other = a with { Source = "Spotify.exe" };
+        var c = a with { Source = "Google.Chrome.Beta" };
+        MediaWatcher.Player[] players = [other, a, other, b, c];
+        var open = PlayerRow.Build(players, true);
+        Check(open.Length == 6 && open[1] is { Group: true, Count: 3, Selected: false } &&
+            open[2].Nested && ReferenceEquals(open[2].Player, a) &&
+            open[3].Selected && ReferenceEquals(open[3].Player, b) &&
+            open[4].Nested && open[5].Player == other, "Chrome keeps distinct sessions and group order");
+        var closed = PlayerRow.Build(players, false);
+        Check(closed.Length == 3 && closed[1] is { Count: 3, Selected: true } &&
+            closed[2].Player == other, "Collapsed selection");
+        Check(PlayerRow.Build([a], true) is [{ Count: 1 }, { Nested: true }] &&
+            PlayerRow.Build([other], true) is [{ Group: false, Nested: false }] &&
+            PlayerRow.Build([], false).Length == 0, "One Chrome session, standalone and empty lists");
+    }
+
     internal static void Run()
     {
+        CheckPlayers();
         CheckYouTube();
         foreach (var (url, name) in new[] {
             ("https://music.yandex.ru/album/1", "Yandex Music"), ("vk.com/audio", "VK Music"),

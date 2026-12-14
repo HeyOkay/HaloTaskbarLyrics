@@ -210,6 +210,7 @@ internal sealed partial class NativeLyricsFlyout
         if (choosing)
         {
             if (key == 27) HidePlayers();
+            if (key == 37 || key == 39) ExpandChrome(key == 39);
             if (key == 38 || key == 40) MovePlayer(key == 38 ? -1 : 1);
             if (key == 13) SelectPlayer(focusedPlayer);
             return;

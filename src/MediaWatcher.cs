@@ -45,7 +45,7 @@ public sealed class MediaWatcher
     internal int SelectionVersion { get; private set; }
     internal bool Manual => _pinned != null;
 
-    internal sealed record Player(Session Session, string Source, string Title, bool Playing, bool Selected);
+    internal sealed record Player(Session Session, string Source, string Title, bool Playing, bool Selected, string Artist);
 
     internal async Task<Player[]> PlayersAsync()
     {
@@ -57,8 +57,9 @@ public sealed class MediaWatcher
                 var p = await s.TryGetMediaPropertiesAsync();
                 if (string.IsNullOrWhiteSpace(p?.Title)) return null;
                 bool playing = s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                string artist = string.IsNullOrWhiteSpace(p.Artist) ? p.AlbumArtist ?? "" : p.Artist;
                 return new Player(s, s.SourceAppUserModelId, DisplayText.Hyphens(p.Title.Trim()), playing,
-                    s.Equals(_pinned));
+                    s.Equals(_pinned), DisplayText.Hyphens(artist.Trim()));
             }
             catch { return null; } // Closed between enumeration and lookup.
         }));

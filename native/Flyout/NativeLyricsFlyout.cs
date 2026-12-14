@@ -185,6 +185,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         glowLevel = pulse.Glow;
         glowSeconds = NativeWidget.GlowSeconds;
         UpdateTrack(opening);
+        if (choosing && !loadingPlayers && now >= refreshPlayersAt) RefreshPlayers();
         UpdatePlayer(dt);
         coverProgress = Unit(coverProgress + (expanded ? 1 : -1) * dt / .42);
         expansion = coverProgress < .5f ? 4 * MathF.Pow(coverProgress, 3) : 1 - 4 * MathF.Pow(1 - coverProgress, 3);

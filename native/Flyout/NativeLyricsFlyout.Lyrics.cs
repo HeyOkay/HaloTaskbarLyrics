@@ -205,6 +205,7 @@ internal sealed partial class NativeLyricsFlyout
     {
         if (choosing)
         {
+            if (pressed == Target.Player) return;
             firstPlayer = Math.Clamp(firstPlayer - Math.Sign(delta), 0, Math.Max(0, choices.Length - VisiblePlayers));
             focusedPlayer = -1;
             inputUntil = now + .3;
