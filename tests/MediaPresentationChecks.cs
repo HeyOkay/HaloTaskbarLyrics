@@ -206,6 +206,23 @@ internal static class MediaPresentationChecks
 
     static void CheckPlayers()
     {
+        foreach (bool expanded in new[] { false, true })
+        foreach (float amount in new[] { 0, .1f, .5f, .9f, 1 })
+        foreach (float scroll in new[] { 0, .45f, 1 })
+        {
+            var picker = new PlayerListLayout(7, 2, 3, expanded, amount, scroll);
+            Check(picker.Hit(66) == 0 && picker.Hit(36) == -1 && picker.Height <= 356, "Pinned automatic row and header");
+            for (int i = 1; i <= 7; i++)
+            {
+                float y = picker.Top(i) + PlayerListLayout.Step / 2;
+                if (y < PlayerListLayout.Start || y >= picker.Height - PlayerListLayout.Foot) continue;
+                if (i is >= 3 and <= 5 && y >= picker.ChildrenEnd) continue;
+                int hit = picker.Hit(y);
+                Check(hit == picker.VisibleIndex(i) && (hit < 1 || picker.FullIndex(hit) == i),
+                    "Hit follows moving Chrome children and following players");
+            }
+        }
+        Console.WriteLine("OK animated picker hit tests during collapse, expansion and scrolling");
         var arrow = new TrayChevron();
         Check(!arrow.Advance(false, 0) && arrow.Advance(true, 1) && arrow.Angle == 0 &&
             arrow.Advance(true, 1 + .25 * .33125) && Math.Abs(arrow.Angle - 90) < .01 &&

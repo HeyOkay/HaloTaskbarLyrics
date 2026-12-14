@@ -4,41 +4,62 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    const int VisiblePlayers = 5;
-    const float PlayerStep = 50;
     sealed record Choice(PlayerRow Row, string Name, string Song);
     Choice[] choices = [];
     MediaWatcher.Player[] sessions = [];
     bool choosing, loadingPlayers, chromeOpen;
-    double refreshPlayersAt;
-    int playerVersion, firstPlayer, focusedPlayer = -1;
+    double refreshPlayersAt, pickerRequested;
+    int playerVersion, firstPlayer, focusedPlayer = -1, chromeIndex, chromeCount;
+    float pickerTime, foldTime, playerScroll, playerRows, closeHover;
+    float pickerAlpha => Smooth(pickerTime);
+    float pickerTop => -boxHeight + 10 * (1 - pickerAlpha);
+    PlayerListLayout Picker => new(choices.Length, chromeIndex, chromeCount, chromeOpen, Smooth(foldTime), playerScroll);
     const float TitleY = 26, ArtistY = 43, SourceRight = 328;
     float sourceLeft, topLeft, bottomLeft;
-    float SourceHeight => 44 + PlayerStep * (1 + Math.Clamp(choices.Length, 1, VisiblePlayers));
+    const float PlayerStep = PlayerListLayout.Step;
+    const int VisiblePlayers = PlayerListLayout.Limit;
+    const float CloseX = PanelWidth - Pad - 20;
+    readonly float[] rowHover = new float[VisiblePlayers + 1], rowPress = new float[VisiblePlayers + 1];
 
     internal void ShowPlayers()
     {
         if (!choosing) TogglePlayers();
     }
 
+    void ClearPlayers()
+    {
+        choices = [];
+        sessions = [];
+        chromeIndex = chromeCount = firstPlayer = 0;
+        playerScroll = playerRows = pickerTime = foldTime = closeHover = 0;
+        Array.Clear(rowHover);
+        Array.Clear(rowPress);
+    }
+
     void HidePlayers()
     {
         ++playerVersion;
-        choosing = false;
-        choices = [];
-        sessions = [];
+        choosing = loadingPlayers = false;
         focusedPlayer = -1;
         inputUntil = now + .5;
+        // Keep the outgoing rows until the last frame of the transition.
+        if (pickerTime == 0) ClearPlayers();
     }
 
     void TogglePlayers()
     {
         if (choosing) { HidePlayers(); return; }
         expanded = false;
-        choosing = chromeOpen = true;
+        choosing = true;
+        if (pickerTime == 0)
+        {
+            chromeOpen = true;
+            foldTime = 1;
+            firstPlayer = 0;
+        }
+        pickerRequested = now;
         refreshPlayersAt = 0;
         ++playerVersion;
-        firstPlayer = 0;
         focusedPlayer = -1;
         inputUntil = now + .5;
         RefreshPlayers();
@@ -54,7 +75,11 @@ internal sealed partial class NativeLyricsFlyout
             if (request != playerVersion || !IsOpen || pressed == Target.Player || sessions.SequenceEqual(players)) return;
             bool initial = sessions.Length == 0;
             LayoutPlayers(players);
-            if (initial) firstPlayer = Math.Max(0, Array.FindIndex(choices, c => c.Row.Selected) - VisiblePlayers + 1);
+            if (initial)
+            {
+                firstPlayer = Math.Max(0, Array.FindIndex(choices, c => c.Row.Selected) - VisiblePlayers + 1);
+                playerScroll = firstPlayer;
+            }
         }
         catch (Exception ex) { Diag.Write("Players: " + ex.GetType().Name); }
         finally
@@ -65,8 +90,11 @@ internal sealed partial class NativeLyricsFlyout
 
     void LayoutPlayers(MediaWatcher.Player[] players)
     {
-        var old = focusedPlayer > 0 ? choices[focusedPlayer - 1] : null;
-        choices = PlayerRow.Build(players, chromeOpen).Select(row =>
+        var old = focusedPlayer > 0 ? choices[Picker.FullIndex(focusedPlayer) - 1] : null;
+        bool hasTabs = players.Any(p => p.Tab != null);
+        // Keep nested rows available during collapse. Drawing and hit testing
+        // use the same reveal extent and the same visible-to-full mapping.
+        choices = PlayerRow.Build(players, true).Select(row =>
         {
             if (row.Group) return new Choice(row, "Chrome", row.Count.ToString());
             var p = row.Player!;
@@ -76,52 +104,54 @@ internal sealed partial class NativeLyricsFlyout
                 var subtitle = p.Artist.ReplaceLineEndings(" ");
                 if (p.Site is string name)
                     subtitle = SiteName(new MediaSite(name)) + (subtitle.Length == 0 ? "" : " · " + subtitle);
-                else if (players.Any(s => s.Tab != null))
+                else if (hasTabs)
                     subtitle = "Windows" + (subtitle.Length == 0 ? "" : " · " + subtitle);
                 return new Choice(row, TrimLabel(title, titleFace, 13, 240),
                     TrimLabel(subtitle, textFace, 11, 240));
             }
-            return new Choice(row, TrimLabel(PlayerName(p.Source), titleFace, 13, 260),
-                TrimLabel(title, textFace, 11, 260));
+            return new Choice(row, TrimLabel(PlayerName(p.Source), titleFace, 13, 264),
+                TrimLabel(title, textFace, 11, 264));
         }).ToArray();
         sessions = players;
+        chromeIndex = Array.FindIndex(choices, c => c.Row.Group) + 1;
+        chromeCount = chromeIndex > 0 ? choices[chromeIndex - 1].Row.Count : 0;
         if (old != null)
         {
             int match = Array.FindIndex(choices, c => old.Row.Group ? c.Row.Group :
                 c.Row.Player?.SameTarget(old.Row.Player!) == true);
-            focusedPlayer = match < 0 ? -1 : match + 1;
+            focusedPlayer = match < 0 ? -1 : Picker.VisibleIndex(match + 1);
         }
-        firstPlayer = Math.Min(firstPlayer, Math.Max(0, choices.Length - VisiblePlayers));
+        firstPlayer = Math.Min(firstPlayer, Picker.MaxScroll);
         inputUntil = now + .5;
     }
 
     void ExpandChrome(bool open)
     {
         if (focusedPlayer <= 0 || pressed == Target.Player) return;
-        var row = choices[focusedPlayer - 1].Row;
-        if (row.Nested && !open)
-            focusedPlayer = Array.FindIndex(choices, c => c.Row.Group) + 1;
-        else if (row.Group && open != chromeOpen)
-        {
-            chromeOpen = open;
-            LayoutPlayers(sessions);
-        }
+        var row = choices[Picker.FullIndex(focusedPlayer) - 1].Row;
+        if (row.Nested && !open) focusedPlayer = chromeIndex;
+        else if (row.Group && open != chromeOpen) chromeOpen = open;
         else return;
+        firstPlayer = Math.Min(firstPlayer, Picker.MaxScroll);
         MovePlayer(0);
-        if (open && focusedPlayer - firstPlayer == VisiblePlayers) firstPlayer++;
+        if (open && focusedPlayer - firstPlayer == VisiblePlayers)
+            firstPlayer = Math.Min(firstPlayer + 1, Picker.MaxScroll);
+        Array.Clear(rowHover);
+        Array.Clear(rowPress);
     }
 
     void SelectPlayer(int index)
     {
-        if (index < 0 || index > choices.Length) return;
-        if (index > 0 && choices[index - 1].Row.Group)
+        if (index < 0 || index > Picker.Shown) return;
+        var choice = index == 0 ? null : choices[Picker.FullIndex(index) - 1];
+        if (choice?.Row.Group == true)
         {
             focusedPlayer = index;
             ExpandChrome(!chromeOpen);
             return;
         }
         bool success;
-        try { success = host.Media.Select(index == 0 ? null : choices[index - 1].Row.Player); }
+        try { success = host.Media.Select(choice?.Row.Player); }
         catch { success = false; }
         HidePlayers();
         ResetPending();
@@ -131,73 +161,180 @@ internal sealed partial class NativeLyricsFlyout
 
     int PlayerAt(float x, float y)
     {
-        if (x < Pad || x > Pad + Box || y < -boxHeight || y >= 0) return -1;
-        int row = (int)MathF.Floor((y + SourceHeight - 42) / PlayerStep);
-        if (row <= 0) return row == 0 ? 0 : -1;
-        return row <= VisiblePlayers && row + firstPlayer <= choices.Length ? row + firstPlayer : -1;
+        if (x < Pad || x > Pad + Box || y < -boxHeight || y >= 0 || pickerAlpha < .25f) return -1;
+        return Picker.Hit(y - pickerTop);
+    }
+
+    void ScrollPlayers(int step)
+    {
+        firstPlayer = Math.Clamp(firstPlayer + step, 0, Picker.MaxScroll);
+        focusedPlayer = -1;
+        Array.Clear(rowHover);
+        Array.Clear(rowPress);
+        inputUntil = now + .4;
     }
 
     void MovePlayer(int step)
     {
-        focusedPlayer = Math.Clamp(focusedPlayer + step, 0, choices.Length);
+        focusedPlayer = Math.Clamp(focusedPlayer + step, 0, Picker.Shown);
         if (focusedPlayer > 0) firstPlayer = Math.Clamp(firstPlayer,
             Math.Max(0, focusedPlayer - VisiblePlayers), focusedPlayer - 1);
         inputUntil = now + .3;
     }
 
+    bool AdvancePicker(float dt)
+    {
+        if (!choosing && pickerTime == 0) return false;
+        // Avoid a one-frame empty panel on fast media enumeration.
+        if (choosing && choices.Length == 0 && loadingPlayers && now - pickerRequested < .1) return true;
+        pickerTime = Unit(pickerTime + (choosing ? 1 : -1) * dt / .26);
+        if (!choosing && pickerTime == 0) { ClearPlayers(); return true; }
+        foldTime = Unit(foldTime + (chromeOpen ? 1 : -1) * dt / .24);
+        playerScroll = Ease(playerScroll, firstPlayer, dt, .055f);
+        float extent = Math.Clamp(Picker.Extent, 1, VisiblePlayers);
+        playerRows = playerRows == 0 || foldTime is > 0 and < 1 ? extent : Ease(playerRows, extent, dt, .07f);
+        closeHover = Ease(closeHover, hover == Target.ClosePlayers ? 1 : 0, dt, .06f);
+        for (int i = 0; i <= VisiblePlayers; ++i)
+        {
+            int index = i == 0 ? 0 : firstPlayer + i;
+            rowHover[i] = Ease(rowHover[i], focusedPlayer == index ? 1 : 0, dt, .065f);
+            rowPress[i] = Ease(rowPress[i], pressed == Target.Player && pressLine == index ? 1 : 0, dt, .045f);
+        }
+        return pickerTime < 1 || foldTime is > 0 and < 1 || playerScroll != firstPlayer || playerRows != extent;
+    }
+
+    float PickerHeight(float normal)
+    {
+        if (pickerTime == 0) return normal;
+        float height = PlayerListLayout.Start + PlayerStep * playerRows + PlayerListLayout.Foot;
+        return normal + (height - normal) * pickerAlpha;
+    }
+
     void DrawPlayers(SKCanvas canvas)
     {
-        if (!choosing || boxHeight <= 0) return;
+        float alpha = Unit((pickerAlpha - .2f) / .8f);
+        if (alpha <= 0 || boxHeight <= 0) return;
+        var list = Picker;
         canvas.Save();
-        canvas.ClipRect(SKRect.Create(Pad, -boxHeight, Box, boxHeight));
-        float y = -SourceHeight;
-        Label(canvas, L.S("choosePlayer"), titleFace, 15, Pad + 12, y + 22, foreground);
-        int count = Math.Min(VisiblePlayers, choices.Length - firstPlayer);
-        for (int row = 0; row <= count; row++)
+        canvas.ClipRect(SKRect.Create(0, -boxHeight, PanelWidth, boxHeight));
+        canvas.Translate(0, pickerTop);
+        Label(canvas, L.S("choosePlayer"), titleFace, 16, Pad + 12, 21, Alpha(foreground, alpha));
+        if (closeHover > 0)
         {
-            int index = row == 0 ? 0 : firstPlayer + row;
-            var choice = index == 0 ? null : choices[index - 1];
-            bool selected = choice?.Row.Selected ?? !host.Media.Manual;
-            bool hot = index == focusedPlayer;
-            float center = y + 42 + (row + .5f) * PlayerStep;
-            if (hot || selected)
-            {
-                ink.Color = Alpha(selected ? accent : foreground, selected ? hot ? .19f : .11f : .075f);
-                canvas.DrawRoundRect(SKRect.Create(Pad, center - 23, Box - 5, 46), 9, 9, ink);
-            }
-            bool group = choice?.Row.Group == true;
-            bool child = choice?.Row.Nested == true;
-            float left = Pad + (child ? 24 : 0);
+            ink.Color = Alpha(foreground, alpha * closeHover * (pressed == Target.ClosePlayers ? .13f : .07f));
+            canvas.DrawRoundRect(SKRect.Create(CloseX - 14, 7, 28, 28), 8, 8, ink);
+        }
+        Label(canvas, "\uE711", icons, 11, CloseX, 21, Alpha(Mix(muted, foreground, closeHover), alpha), true);
+        DrawChoice(canvas, null, 0, 66, alpha);
+        float bottom = PlayerListLayout.Start + PlayerStep * playerRows;
+        canvas.Save();
+        canvas.ClipRect(new(Pad, PlayerListLayout.Start, Pad + Box, bottom));
+        if (chromeIndex > 0)
+        {
+            float top = list.Top(chromeIndex);
+            var group = new SKRect(Pad, top + 1, Pad + Box, list.ChildrenEnd - 1);
+            ink.Color = Alpha(foreground, alpha * (Light ? .035f : .047f));
+            canvas.DrawRoundRect(group, 12, 12, ink);
+            PickerBorder(canvas, group, Alpha(foreground, alpha * .07f));
+        }
+
+        for (int i = 1; i <= choices.Length; i++)
+        {
+            var choice = choices[i - 1];
+            float top = list.Top(i);
+            if (top + PlayerStep <= PlayerListLayout.Start || top >= bottom) continue;
+            bool child = choice.Row.Nested;
+            float reveal = child ? list.Reveal : 1;
             if (child)
             {
-                bool last = index == choices.Length || !choices[index].Row.Nested;
-                ink.Color = Alpha(foreground, .14f);
-                canvas.DrawRoundRect(SKRect.Create(Pad + 21, center - 25, 1.5f, last ? 30 : 50), .75f, .75f, ink);
+                if (reveal <= 0 || top >= list.ChildrenEnd) continue;
+                canvas.Save();
+                canvas.ClipRect(new(Pad, list.Top(chromeIndex) + PlayerStep, Pad + Box, list.ChildrenEnd - 2));
             }
-            string glyph = choice == null ? "\uE8AB" : group ? chromeOpen ? "\uE70D" : "\uE76C" :
-                choice.Row.Player!.Playing ? Speaker : "\uE769";
-            Label(canvas, glyph, icons, group ? 11 : 15, left + 22, center, selected ? accent : muted, true);
-            bool subtitle = !group && choice?.Song.Length > 0;
-            Label(canvas, choice?.Name ?? L.S("autoPlayer"), titleFace, 13, left + 43,
-                center - (subtitle ? 8 : 0), foreground);
-            if (subtitle) Label(canvas, choice!.Song, textFace, 11, left + 43, center + 9, muted);
-            if (group)
-            {
-                ink.Color = Alpha(foreground, .08f);
-                canvas.DrawRoundRect(SKRect.Create(Pad + Box - 73, center - 10, 28, 20), 10, 10, ink);
-                Label(canvas, choice!.Song, textFace, 11, Pad + Box - 59, center, foreground, true);
-            }
-            if (selected) Label(canvas, "\uE73E", icons, 14, Pad + Box - 25, center, accent, true);
+            DrawChoice(canvas, choice, list.VisibleIndex(i), top + PlayerStep / 2, alpha * reveal);
+            if (child) canvas.Restore();
         }
         if (choices.Length == 0)
-            Label(canvas, loadingPlayers && refreshPlayersAt == 0 ? "…" : L.S("emptyPlayers"), textFace, 12, PanelWidth / 2, -25, muted, true);
-        if (choices.Length > VisiblePlayers)
-        {
-            float step = VisiblePlayers * PlayerStep / choices.Length;
-            ink.Color = muted;
-            canvas.DrawRoundRect(SKRect.Create(Pad + Box - 2, y + 92 + firstPlayer * step, 2, step * VisiblePlayers),
-                1, 1, ink);
-        }
+            Label(canvas, loadingPlayers && refreshPlayersAt == 0 ? "…" : L.S("emptyPlayers"),
+                textFace, 12, PanelWidth / 2, PlayerListLayout.Start + 24, Alpha(muted, alpha), true);
         canvas.Restore();
+        if (list.Extent > VisiblePlayers)
+        {
+            float step = VisiblePlayers * PlayerStep / list.Extent;
+            ink.Color = Alpha(muted, alpha * .8f);
+            canvas.DrawRoundRect(SKRect.Create(PanelWidth - Pad / 2 - 1,
+                PlayerListLayout.Start + Math.Min(playerScroll, list.Extent - VisiblePlayers) * step,
+                2, step * VisiblePlayers), 1, 1, ink);
+        }
+        ink.Color = Alpha(foreground, alpha * .11f);
+        canvas.DrawRect(Pad, -pickerTop - 1, Box, 1 / (Scale * fit), ink);
+        canvas.Restore();
+    }
+
+    void PickerBorder(SKCanvas canvas, SKRect bounds, SKColor color)
+    {
+        ink.Color = color;
+        ink.Style = SKPaintStyle.Stroke;
+        ink.StrokeWidth = 1 / (Scale * fit);
+        bounds.Inflate(-ink.StrokeWidth / 2, -ink.StrokeWidth / 2);
+        canvas.DrawRoundRect(bounds, 12, 12, ink);
+        ink.Style = SKPaintStyle.Fill;
+    }
+
+    void DrawChoice(SKCanvas canvas, Choice? choice, int index, float center, float alpha)
+    {
+        bool group = choice?.Row.Group == true, child = choice?.Row.Nested == true;
+        bool selected = choice?.Row.Selected ?? !host.Media.Manual;
+        if (group && !chromeOpen) selected = sessions.Any(p => p.Selected && p.Source.Contains("chrome", StringComparison.OrdinalIgnoreCase));
+        int slot = index == 0 ? 0 : index - firstPlayer;
+        bool visible = index == 0 || slot is > 0 and <= VisiblePlayers;
+        float hot = visible ? rowHover[slot] : 0, down = visible ? rowPress[slot] : 0;
+        var bounds = SKRect.Create(Pad, center - 22, Box, 44);
+        if (child || group) bounds.Inflate(-4, -1);
+        bounds.Inflate(-2 * down, -down);
+        if (selected || hot > 0 || down > 0 || !child && !group)
+        {
+            float tint = selected ? .12f : child || group ? 0 : .04f;
+            ink.Color = Alpha(selected ? accent : foreground, alpha * (tint + hot * .06f + down * .045f));
+            canvas.DrawRoundRect(bounds, 12, 12, ink);
+            if (selected || !child && !group)
+                PickerBorder(canvas, bounds, Alpha(selected ? accent : foreground, alpha * (selected ? .29f : .08f)));
+        }
+        float left = Pad + (child ? 22 : 0) + down * 1.5f;
+        const float right = PanelWidth - Pad - 22;
+        bool playing = choice?.Row.Player?.Playing == true;
+        var glyphColor = Alpha(selected || playing ? accent : muted, alpha);
+        if (playing)
+        {
+            // Animated only for the session actually playing. The movement
+            // follows the same audio envelope as the taskbar ring.
+            for (int bar = -1; bar <= 1; bar++)
+            {
+                float wave = .5f + .5f * MathF.Sin((float)(now % 100 * 8) + bar * 2.2f);
+                float h = 4 + (bar == 0 ? 4 : 0) + (4 + 3 * level) * wave;
+                ink.Color = glyphColor;
+                canvas.DrawRoundRect(SKRect.Create(left + 21 + 4 * bar, center - h / 2, 2, h), 1, 1, ink);
+            }
+        }
+        else Label(canvas, choice == null ? "\uE8AB" : group ? "\uE774" : "\uE769",
+            icons, child ? 12 : 15, left + 22, center, glyphColor, true);
+        bool subtitle = !group && choice?.Song.Length > 0;
+        Label(canvas, choice?.Name ?? L.S("autoPlayer"), titleFace, 13, left + 42,
+            center - (subtitle ? 8 : 0), Alpha(foreground, alpha));
+        if (subtitle) Label(canvas, choice!.Song, textFace, 11, left + 42, center + 9, Alpha(muted, alpha));
+        if (group)
+        {
+            float badge = left + 42 + Measure("Chrome", titleFace, 13) + 22;
+            ink.Color = Alpha(foreground, alpha * .08f);
+            canvas.DrawRoundRect(SKRect.Create(badge - 12, center - 9, 24, 18), 9, 9, ink);
+            Label(canvas, choice!.Song, textFace, 11, badge, center, Alpha(muted, alpha), true);
+            canvas.Save();
+            canvas.Translate(right, center);
+            canvas.RotateDegrees(90 + 90 * Smooth(foldTime));
+            ink.Color = Alpha(foreground, alpha);
+            canvas.DrawPath(arrowPath!, ink);
+            canvas.Restore();
+        }
+        if (selected) Label(canvas, "\uE73E", icons, 13, right - (group ? 26 : 0), center, Alpha(accent, alpha), true);
     }
 }

@@ -206,9 +206,7 @@ internal sealed partial class NativeLyricsFlyout
         if (choosing)
         {
             if (pressed == Target.Player) return;
-            firstPlayer = Math.Clamp(firstPlayer - Math.Sign(delta), 0, Math.Max(0, choices.Length - VisiblePlayers));
-            focusedPlayer = -1;
-            inputUntil = now + .3;
+            ScrollPlayers(-Math.Sign(delta));
             return;
         }
         if (!IsOpen || delta == 0 || !CanScroll || Scrolling || Dragging) return;
@@ -224,7 +222,7 @@ internal sealed partial class NativeLyricsFlyout
 
     void DrawLyrics(SKCanvas canvas)
     {
-        float alpha = lyricAlpha * (1 - expansion);
+        float alpha = lyricAlpha * (1 - expansion) * Unit(1 - 1.65f * pickerAlpha);
         if (rows.Count == 0 || boxHeight < 1 || alpha < .001f || float.IsNaN(listY)) return;
         canvas.Save();
         canvas.Translate(Pad, -boxHeight);
@@ -280,7 +278,7 @@ internal sealed partial class NativeLyricsFlyout
         ink.BlendMode = SKBlendMode.SrcOver;
         ink.Shader = null;
         canvas.Restore();
-        if (thumb > .005f)
+        if (thumb > .005f && pickerTime == 0)
         {
             float w = thumbHover || Scrolling ? 2.5f : GlyphGlow.Stroke;
             var rect = SKRect.Create(Box - 2 - w, scroll.Top(listY), w, scroll.ThumbHeight);

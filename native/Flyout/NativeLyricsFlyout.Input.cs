@@ -7,7 +7,7 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Scroll, Source, Player, Lyric }
+    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Scroll, Source, Player, ClosePlayers, Lyric }
     readonly (Target Button, float X, float Y)[] Buttons =
     [
         (Target.Share, 352, 34), (Target.Shuffle, 107, 110), (Target.Previous, 145, 110),
@@ -83,9 +83,12 @@ internal sealed partial class NativeLyricsFlyout
             return Target.Source;
         if (choosing && y < 0)
         {
+            if (pickerAlpha > .25f && Math.Abs(x - CloseX) <= 14 && Math.Abs(y - pickerTop - 21) <= 14)
+                return Target.ClosePlayers;
             index = PlayerAt(x, y);
             return index >= 0 ? Target.Player : Target.None;
         }
+        if (y < 0 && pickerAlpha > .25f) return Target.None;
         if (CoverBounds.Contains(x, y)) return Target.Cover;
         if (CanScroll && x >= Pad + Box - 12 && x < Pad + Box + 3 && y >= -boxHeight && y < 0)
             return Target.Scroll;
@@ -107,7 +110,7 @@ internal sealed partial class NativeLyricsFlyout
     }
 
     protected override int CursorAt(float x, float y) =>
-        Scrolling || Dragging || Hit(x / fit, y / fit - playerY, out _) is Target.Cover or Target.Progress or Target.Lyric or Target.Scroll or Target.Source or Target.Player
+        Scrolling || Dragging || Hit(x / fit, y / fit - playerY, out _) is Target.Cover or Target.Progress or Target.Lyric or Target.Scroll or Target.Source or Target.Player or Target.ClosePlayers
             ? 32649 : NativeSurfaceCursor.Arrow;
 
     protected override void OnMouseMove(float x, float y)
@@ -174,6 +177,7 @@ internal sealed partial class NativeLyricsFlyout
         switch (before)
         {
             case Target.Source: TogglePlayers(); break;
+            case Target.ClosePlayers: HidePlayers(); break;
             case Target.Player when index == pressLine: SelectPlayer(index); break;
             case Target.Cover:
                 HidePlayers();

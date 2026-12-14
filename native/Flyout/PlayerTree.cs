@@ -58,3 +58,34 @@ internal readonly record struct PlayerRow(MediaWatcher.Player? Player, bool Nest
         return rows.ToArray();
     }
 }
+
+// Coordinates are relative to the top of the picker. Automatic stays pinned.
+// Player indices are one-based, with zero reserved for Automatic.
+internal readonly record struct PlayerListLayout(int Count, int Group, int Children,
+    bool Open, float Reveal, float Scroll)
+{
+    internal const int Limit = 5;
+    internal const float Start = 96, Step = 49, Foot = 12;
+    internal int Shown => Count - (Open ? 0 : Children);
+    internal int MaxScroll => Math.Max(0, Shown - Limit);
+    internal float Extent => Count - Children * (1 - Reveal);
+    internal float Height => Start + Math.Clamp(Extent, 1, Limit) * Step + Foot;
+    internal int FullIndex(int row) => !Open && Group > 0 && row > Group ? row + Children : row;
+    internal int VisibleIndex(int index) => Open || Group == 0 || index <= Group ? index :
+        index <= Group + Children ? -1 : index - Children;
+    internal float Top(int index) => Start + (index - 1 - Scroll -
+        (index > Group + Children ? Children * (1 - Reveal) : 0)) * Step;
+    internal float ChildrenEnd => Top(Group) + Step * (1 + Children * Reveal);
+    internal int Hit(float y)
+    {
+        if (y >= 44 && y < 88) return 0;
+        if (y < Start || y >= Height - Foot) return -1;
+        // The clipped tail of the folding group must not steal clicks
+        // from the player that is sliding up immediately beneath it.
+        int index = 1 + (int)MathF.Floor((y - Start) / Step + Scroll);
+        if (Group > 0 && y >= ChildrenEnd)
+            index = 1 + (int)MathF.Floor((y - Start) / Step + Scroll + Children * (1 - Reveal));
+        if (index < 1 || index > Count) return -1;
+        return VisibleIndex(index);
+    }
+}

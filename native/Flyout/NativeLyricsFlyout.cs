@@ -27,7 +27,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
     int anchorX, anchorY, inset;
     (RECT Work, TrayTaskbarEdge Edge, uint Dpi) monitor;
     PopupPlacement frame;
-    float fit = 1, playerY, boxHeight, coverProgress, expansion;
+    float fit = 1, playerY, boxHeight, contentHeight, coverProgress, expansion;
     float level;
     double beat, glowLevel, glowSeconds;
     double now, nextMonitorCheck, holdUntil, inputUntil, lastPaint;
@@ -121,8 +121,9 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         artistLabel.Clear();
         chevron = default;
         sourceCaption = default;
+        ClearPlayers();
         track = null;
-        coverProgress = expansion = boxHeight = thumb = knob = lyricAlpha = 0;
+        coverProgress = expansion = boxHeight = contentHeight = thumb = knob = lyricAlpha = 0;
         holdUntil = toastUntil = inputUntil = 0;
         thumbHover = expanded = false;
         playingLine = -1;
@@ -191,6 +192,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         bool labelsMoving = titleLabel.Advance(now) | artistLabel.Advance(now);
         bool arrowMoving = chevron.Advance(choosing, now);
         if (choosing && !loadingPlayers && now >= refreshPlayersAt) RefreshPlayers();
+        bool pickerMoving = AdvancePicker(dt);
         UpdatePlayer(dt);
         coverProgress = Unit(coverProgress + (expanded ? 1 : -1) * dt / .42);
         expansion = coverProgress < .5f ? 4 * MathF.Pow(coverProgress, 3) : 1 - 4 * MathF.Pow(1 - coverProgress, 3);
@@ -199,16 +201,17 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         bool waiting = host.Track == null || host.LyricStatus == "searching" || host.Snapshot?.HasTimeline != true;
         if (showLyrics || opening && waiting) holdUntil = now + 3;
         else if (!waiting) holdUntil = 0;
-        float target = choosing ? SourceHeight : showLyrics || expanded || expansion > 0 || holdUntil > now ? Box : 0;
-        boxHeight = opening ? target : Ease(boxHeight, target, dt, .12f);
+        float target = showLyrics || expanded || expansion > 0 || holdUntil > now ? Box : 0;
+        contentHeight = opening ? target : Ease(contentHeight, target, dt, .12f);
+        boxHeight = PickerHeight(contentHeight);
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
         // cadence during a transition, scrub, hover or scroll return.
-        bool moving = opening || labelsMoving || arrowMoving ||
+        bool moving = opening || labelsMoving || arrowMoving || pickerMoving ||
             host.Snapshot?.Playing == true || level > .001f ||
             pressed != Target.None || now < inputUntil || now < toastUntil + .1 ||
             covers.Moving || now < lineChanged + 1.3 ||
-            now < wheelUntil + 1 || boxHeight != target || coverProgress != (expanded ? 1 : 0) ||
+            now < wheelUntil + 1 || contentHeight != target || coverProgress != (expanded ? 1 : 0) ||
             lyricAlpha is > 0 and < 1;
         if (moving || now - lastPaint >= (host.Prefs.Glow ? .05 : .25))
         {
@@ -282,8 +285,8 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         canvas.Save();
         canvas.Scale(fit);
         canvas.Translate(0, playerY);
-        if (choosing) DrawPlayers(canvas);
-        else DrawLyrics(canvas);
+        if (pickerTime < 1) DrawLyrics(canvas);
+        if (pickerTime > 0) DrawPlayers(canvas);
         DrawPlayer(canvas);
         DrawCover(canvas);
         DrawNotice(canvas);
