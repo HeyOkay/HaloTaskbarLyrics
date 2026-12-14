@@ -7,8 +7,7 @@ internal sealed partial class NativeLyricsFlyout
 {
     TrackInfo? track;
     int coverRequest;
-    SKBitmap? cover, formerCover, thumbnail;
-    bool coverForTrack;
+    CoverArt? cover, formerCover;
     double coverSince, trackSince, toastUntil;
     string title = "", artist = "", player = "", toast = "";
 
@@ -24,16 +23,12 @@ internal sealed partial class NativeLyricsFlyout
         player = track == null ? "" : PlayerName(track.Source).Trim();
         LayoutSource();
         int request = ++coverRequest;
-        coverForTrack = false;
-        if (!expanded || track == null) SetCover(null);
+        SetCover(null);
         if (track != null) LoadCover(request, track);
     }
 
-    void SetCover(SKBitmap? image, SKBitmap? preview = null)
+    void SetCover(CoverArt? image)
     {
-        thumbnail?.Dispose();
-        thumbnail = preview;
-        coverForTrack = image != null;
         formerCover?.Dispose();
         formerCover = cover;
         cover = image;
@@ -44,72 +39,59 @@ internal sealed partial class NativeLyricsFlyout
     async void LoadCover(int request, TrackInfo song)
     {
         string? own = null;
-        bool web = false, found = false;
+        bool triedFallback = false;
         try
         {
-            foreach (int delay in new[] { 0, 1500, 2500 })
+            foreach (int delay in new[] { 0, 400, 1100, 2500 })
             {
                 if (delay != 0) await Task.Delay(delay);
                 if (request != coverRequest) return;
-                var art = await host.Media.GetCoverAsync(song);
+                var art = await host.ReadCoverAsync(song);
                 if (request != coverRequest) return;
                 if (art != null)
                 {
                     if (art.Hash == own) continue;
                     own = art.Hash;
-                    found |= await Decode(art.Bytes);
+                    await Decode(art.Bytes, own);
                     if (request != coverRequest) return;
-                    if (cover is { Width: < 400 })
-                    {
-                        var high = await CoverService.FindAsync(song);
-                        if (request != coverRequest) return;
-                        if (high == null) continue;
-                        bool same = await Task.Run(() => MediaWatcher.LookOf(art.Bytes).Look is ulong a &&
-                            MediaWatcher.LookOf(high).Look is ulong b && MediaWatcher.Distance(a, b) <= 12);
-                        if (request != coverRequest) return;
-                        if (same) found |= await Decode(high);
-                    }
+                    if (!song.Video && !art.Rectangular && art.Width < DisplaySize())
+                        _ = FindLarger(art);
                 }
-                else if (own == null && !web)
+                else if (delay != 0 && own == null && !triedFallback && host.ShowCaption)
                 {
-                    web = true;
-                    var bytes = await CoverService.FindAsync(song);
-                    if (request != coverRequest) return;
-                    if (bytes != null) found |= await Decode(bytes);
+                    triedFallback = true;
+                    _ = FindLarger(null);
                 }
             }
         }
         catch (Exception ex) { Diag.Write("Cover: " + ex.Message); }
-        if (!found && request == coverRequest) SetCover(null);
 
-        async Task<bool> Decode(byte[] bytes)
+        int DisplaySize() => (int)Math.Ceiling(Box * fit * (monitor.Dpi == 0 ? 1 : monitor.Dpi / 96f));
+
+        // A slow cover search must not delay retrying SMTC, or displace a
+        // real thumbnail that arrived while the request was in flight.
+        async Task FindLarger(MediaWatcher.CoverImage? original)
         {
-            var (image, preview) = await Task.Run<(SKBitmap?, SKBitmap?)>(() =>
+            try
             {
-                using var stream = new SKMemoryStream(bytes);
-                using var codec = SKCodec.Create(stream);
-                if (codec == null) return default;
-                var info = codec.Info;
-                int largest = Math.Max(info.Width, info.Height);
-                var size = codec.GetScaledDimensions(Math.Min(1, 1024f / Math.Max(1, largest)));
-                if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > 16_777_216)
-                    return default;
-                var decoded = SKBitmap.Decode(codec, new SKImageInfo(size.Width, size.Height));
-                if (decoded == null) return default;
-                // Some codecs (notably PNG) don't support scaled decoding.
-                // Limit the retained bitmap and sample the small cover once.
-                SKBitmap? Reduce(int width) => decoded.Width <= width ? null :
-                    decoded.Resize(new SKImageInfo(width, Math.Max(1, (int)Math.Round(decoded.Height * (double)width / decoded.Width))),
-                        new SKSamplingOptions(SKFilterMode.Linear));
-                var large = Reduce(1024);
-                var small = Reduce(96);
-                if (large != null) decoded.Dispose();
-                return (large ?? decoded, small);
-            });
-            if (request != coverRequest) { image?.Dispose(); preview?.Dispose(); return false; }
-            if (image == null) return false;
-            SetCover(image, preview);
-            return true;
+                var high = await CoverService.FindAsync(song);
+                if (high == null || request != coverRequest || own != original?.Hash) return;
+                var candidate = await Task.Run(() => MediaWatcher.Inspect(high, song.Source));
+                if (candidate == null || request != coverRequest || own != original?.Hash) return;
+                if (original != null && (candidate.Width <= original.Width ||
+                    original.Look is not ulong a || candidate.Look is not ulong b ||
+                    MediaWatcher.Distance(a, b) > 12)) return;
+                await Decode(high, original?.Hash);
+            }
+            catch (Exception ex) { Diag.Write("Cover lookup: " + ex.Message); }
+        }
+
+        async Task Decode(byte[] bytes, string? expected)
+        {
+            int target = DisplaySize();
+            var image = await Task.Run(() => CoverArt.Decode(bytes, target));
+            if (request != coverRequest || expected != own) { image?.Dispose(); return; }
+            if (image != null) SetCover(image);
         }
     }
 
@@ -126,10 +108,10 @@ internal sealed partial class NativeLyricsFlyout
         float reveal = expansion == 0 ? 1 : Unit((now - coverSince) / .45);
         if (reveal < 1) Draw(formerCover, 1);
         else if (formerCover != null) { formerCover.Dispose(); formerCover = null; }
-        Draw(expansion > 0 ? cover : coverForTrack ? thumbnail ?? cover : null, reveal);
+        Draw(cover, reveal);
         canvas.Restore();
 
-        void Draw(SKBitmap? image, float opacity)
+        void Draw(CoverArt? image, float opacity)
         {
             ink.Color = Alpha(SKColors.White, opacity);
             if (image == null)
@@ -146,10 +128,7 @@ internal sealed partial class NativeLyricsFlyout
                 canvas.Restore();
                 return;
             }
-            float ratio = Math.Min(image.Width / rect.Width, image.Height / rect.Height);
-            float w = rect.Width * ratio, h = rect.Height * ratio;
-            var src = SKRect.Create((image.Width - w) / 2, (image.Height - h) / 2, w, h);
-            canvas.DrawBitmap(image, src, rect, new SKSamplingOptions(SKFilterMode.Linear), ink);
+            image.Draw(canvas, rect, expansion == 0, ink);
         }
     }
 

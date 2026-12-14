@@ -55,7 +55,7 @@ public static class MenuWindow
         // The text comes from the current media session, including browser tabs.
         // Bound the layout work and avoid splitting UTF-16 surrogate pairs.
         if (value.Length > 256) value = value[..(char.IsHighSurrogate(value[255]) ? 255 : 256)] + "…";
-        return string.Join(" ", value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return DisplayText.Hyphens(string.Join(" ", value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
     }
 
     public static void ShowAtCursor(List<MenuEntry> entries)

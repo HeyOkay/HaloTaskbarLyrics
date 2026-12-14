@@ -25,7 +25,7 @@ public static class L
         ["settings"] = ("Settings", "Настройки"),
         ["sync"] = ("Sync", "Синхронизация"),
         ["late"] = ("Lyrics are late (+0.5 s)", "Текст отстаёт (+0,5 с)"),
-        ["early"] = ("Lyrics are early (−0.5 s)", "Текст спешит (−0,5 с)"),
+        ["early"] = ("Lyrics are early (-0.5 s)", "Текст спешит (-0,5 с)"),
         ["resetOffset"] = ("Reset offset", "Сбросить сдвиг"),
         ["ahead"] = ("Show next line early", "Показывать строку заранее"),
         ["aheadOff"] = ("Off", "не заранее"),
@@ -72,7 +72,7 @@ public static class L
         ["updateCheck"] = ("Check for updates now", "Проверить обновления сейчас"),
         ["updateAuto"] = ("Check automatically", "Проверять автоматически"),
         ["updateInstall"] = ("Update to version {0}", "Обновить до версии {0}"),
-        ["updateTip"] = ("Update available: version {0} (right-click to install)", "Доступно обновление: версия {0} (правый клик — установить)"),
+        ["updateTip"] = ("Update available: version {0} (right-click to install)", "Доступно обновление: версия {0} (правый клик - установить)"),
         ["updateLatest"] = ("You have the latest version ({0}).", "У вас последняя версия ({0})."),
         ["updateFailed"] = ("Could not check for updates. Check your internet connection and try again.", "Не удалось проверить обновления. Проверьте подключение к интернету и попробуйте ещё раз."),
         ["updateInstallFailed"] = ("Could not install the update: {0}", "Не удалось установить обновление: {0}"),
@@ -86,7 +86,7 @@ public static class L
         ["flyoutNothing"] = ("Nothing is playing", "Сейчас ничего не играет"),
         ["share"] = ("Share", "Поделиться"),
         ["linkCopied"] = ("Link copied", "Ссылка скопирована"),
-        ["copyFailed"] = ("Couldn't copy — the clipboard is busy", "Не удалось скопировать — буфер обмена занят"),
+        ["copyFailed"] = ("Couldn't copy - the clipboard is busy", "Не удалось скопировать - буфер обмена занят"),
         ["shuffle"] = ("Shuffle", "Перемешать"),
         ["previous"] = ("Previous", "Предыдущий трек"),
         ["next"] = ("Next", "Следующий трек"),
@@ -95,10 +95,10 @@ public static class L
         ["repeatOff"] = ("Repeat: off", "Повтор: выключен"),
         ["repeatAll"] = ("Repeat: all", "Повтор: все треки"),
         ["repeatOne"] = ("Repeat: this track", "Повтор: этот трек"),
-        ["ringTip"] = ("Click the ring to open the lyrics panel", "Клик по кольцу — панель с текстом"),
+        ["ringTip"] = ("Click the ring to open the lyrics panel", "Клик по кольцу - панель с текстом"),
 
         // Statuses (tooltips)
-        ["waiting"] = ("HaloTaskbarLyrics — waiting for music", "HaloTaskbarLyrics — жду музыку"),
+        ["waiting"] = ("HaloTaskbarLyrics - waiting for music", "HaloTaskbarLyrics - жду музыку"),
         ["noSmtc"] = ("Can't access Windows media sessions", "Нет доступа к медиа-сессиям Windows"),
         ["searching"] = ("searching for lyrics…", "ищу текст…"),
         ["notFound"] = ("lyrics not found", "текст не найден"),
@@ -111,7 +111,7 @@ public static class L
         ["offset"] = ("offset {0:+0.0;-0.0;0} s", "сдвиг {0:+0.0;-0.0;0} с"),
 
         // Font picker
-        ["pickerTitle"] = ("Font — HaloTaskbarLyrics", "Шрифт — HaloTaskbarLyrics"),
+        ["pickerTitle"] = ("Font - HaloTaskbarLyrics", "Шрифт - HaloTaskbarLyrics"),
         ["searchFonts"] = ("Search fonts…", "Поиск шрифта…"),
         ["preview"] = ("Lyrics on your taskbar ♪ 0123", "Текст песни на панели задач ♪ 0123"),
         ["addFromFile"] = ("Add from file…", "Добавить из файла…"),

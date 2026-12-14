@@ -55,6 +55,7 @@ internal sealed partial class NativeSkiaMenu
             return;
         }
         AudioResponseChecks.Run();
+        MediaPresentationChecks.Run();
         LoopChecks.Run();
         LyricScrollChecks.Run();
         StartWash.CheckMasks();

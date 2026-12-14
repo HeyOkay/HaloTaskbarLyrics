@@ -6,7 +6,8 @@ namespace TaskbarLyrics;
 public sealed record TrackInfo(string Artist, string Title, string Album, TimeSpan Duration, string Source)
 {
     public string Key => (Artist + "\u001f" + Title).ToLowerInvariant();
-    public string DisplayName => string.IsNullOrWhiteSpace(Artist) ? Title : $"{Artist} - {Title}";
+    public bool Video { get; init; }
+    public string DisplayName => DisplayText.Hyphens(string.IsNullOrWhiteSpace(Artist) ? Title : $"{Artist} - {Title}");
 }
 
 public sealed record MediaSnapshot(TrackInfo Track, TimeSpan Position, bool Playing, double Rate, bool HasTimeline)
@@ -73,7 +74,10 @@ public sealed class MediaWatcher
         if (pos < TimeSpan.Zero) pos = TimeSpan.Zero;
 
         var artist = string.IsNullOrWhiteSpace(props.Artist) ? props.AlbumArtist ?? "" : props.Artist;
-        var track = new TrackInfo(artist.Trim(), props.Title.Trim(), props.AlbumTitle ?? "", dur, s.SourceAppUserModelId);
+        var track = new TrackInfo(artist.Trim(), props.Title.Trim(), props.AlbumTitle ?? "", dur, s.SourceAppUserModelId)
+        {
+            Video = (props.PlaybackType ?? pb?.PlaybackType) == global::Windows.Media.MediaPlaybackType.Video
+        };
         var c = pb?.Controls;
         var controls = c == null ? MediaControlsInfo.None : new MediaControlsInfo(
             c.IsPlayPauseToggleEnabled || c.IsPlayEnabled || c.IsPauseEnabled,
@@ -119,7 +123,10 @@ public sealed class MediaWatcher
         s.TryChangePlaybackPositionAsync((s.GetTimelineProperties().StartTime + position).Ticks));
 
     /// <summary>Картинка обложки и её отпечаток (SHA-256).</summary>
-    public sealed record CoverImage(byte[] Bytes, string Hash);
+    public sealed record CoverImage(byte[] Bytes, string Hash, int Width, int Height, ulong? Look)
+    {
+        public bool Rectangular => Math.Abs(Width - Height) > Math.Max(Width, Height) * .05;
+    }
 
     // Чьи это обложки: «отпечаток на глаз» картинки → трек, у которого она появилась впервые (и его альбом)
     readonly List<(ulong Look, string Track, string Album, string Artist)> _coverOwners = new();
@@ -134,24 +141,26 @@ public sealed class MediaWatcher
     /// </summary>
     public async Task<CoverImage?> GetCoverAsync(TrackInfo t)
     {
+        if (_session?.SourceAppUserModelId != t.Source) return null;
         var bytes = await GetThumbnailAsync(t.Title);
         if (bytes == null) return null;
         // Image decoding must not block flyout animation on the UI thread.
         // Keep ownership decisions on the caller's context after the await.
-        var (hash, (look, size)) = await Task.Run(() =>
-            (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), LookOf(bytes)));
+        var art = await Task.Run(() => Inspect(bytes, t.Source));
+        if (art == null) return null;
+        var size = $"{art.Width}x{art.Height}";
         string who = $"\"{t.Artist}\" — \"{t.Title}\"";
-        if (look is not ulong h)
+        if (art.Look is not ulong h)
         {
             Diag.Write($"Cover {who}: {bytes.Length} bytes, {size}, can't read the picture — shown as is");
-            return new CoverImage(bytes, hash);
+            return art;
         }
 
         int mine = _coverOwners.FindIndex(o => o.Track == t.Key && Distance(o.Look, h) <= SameLookBits);
         if (mine >= 0)
         {
             Diag.Write($"Cover {who}: {bytes.Length} bytes, {size}, look {h:X16} — this track's cover, shown");
-            return new CoverImage(bytes, hash);
+            return art;
         }
         int other = _coverOwners.FindIndex(o => o.Track != t.Key && Distance(o.Look, h) <= SameLookBits);
         if (other >= 0)
@@ -169,7 +178,7 @@ public sealed class MediaWatcher
 
         if (_coverOwners.Count > 2000) _coverOwners.RemoveRange(0, 1000);
         _coverOwners.Add((h, t.Key, t.Album, t.Artist));
-        return new CoverImage(bytes, hash);
+        return art;
     }
 
     internal static int Distance(ulong a, ulong b) => System.Numerics.BitOperations.PopCount(a ^ b);
@@ -205,36 +214,52 @@ public sealed class MediaWatcher
     }
 
     /// <summary>
-    /// «Отпечаток на глаз» (dHash): картинка 9×8 в оттенках серого, 64 бита — светлее ли каждая точка соседней справа.
-    /// У одной и той же картинки после пересжатия или другого размера отпечаток почти не меняется.
-    /// Второе значение — размер картинки для журнала.
+    /// Validate artwork and reject source icons before recording ownership.
     /// </summary>
+    internal static CoverImage? Inspect(byte[] bytes, string source)
+    {
+        using var stream = new SkiaSharp.SKMemoryStream(bytes);
+        using var codec = SkiaSharp.SKCodec.Create(stream);
+        if (codec == null) return null;
+        var info = codec.Info;
+        var size = codec.GetScaledDimensions(Math.Min(1, 512f / Math.Max(info.Width, info.Height)));
+        if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > 16_777_216) return null;
+        using var frame = SkiaSharp.SKBitmap.Decode(codec, new SkiaSharp.SKImageInfo(size.Width, size.Height));
+        if (frame == null) return null;
+        var look = Fingerprint(frame);
+        if (SourceIcon.Matches(source, frame, look))
+        {
+            Diag.Write("Cover: ignored player icon");
+            return null;
+        }
+        return new(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), info.Width, info.Height, look);
+    }
+
     internal static (ulong? Look, string Size) LookOf(byte[] bytes)
     {
-        string size = "?";
-        try
+        var art = Inspect(bytes, "");
+        return art == null ? (null, "?") : (art.Look, $"{art.Width}x{art.Height}");
+    }
+
+    // dHash: compare neighbours on a 9x8 greyscale grid.
+    static ulong? Fingerprint(SkiaSharp.SKBitmap frame)
+    {
+        using var small = frame.Resize(new SkiaSharp.SKImageInfo(9,8), new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear));
+        if (small == null) return null;
+        var px = new byte[9 * 8];
+        for(int i=0;i<px.Length;i++)
         {
-            using var frame = SkiaSharp.SKBitmap.Decode(bytes);
-            if (frame == null) return (null, size);
-            size = $"{frame.Width}x{frame.Height}";
-            using var small = frame.Resize(new SkiaSharp.SKImageInfo(9,8), new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear));
-            if (small == null) return (null, size);
-            var px = new byte[9 * 8];
-            for(int i=0;i<px.Length;i++)
-            {
-                var c=small.GetPixel(i%9,i/9);
-                px[i]=(byte)((77*c.Red+150*c.Green+29*c.Blue)>>8);
-            }
-            ulong look = 0;
-            for (int y = 0; y < 8; y++)
-                for (int x = 0; x < 8; x++)
-                {
-                    look <<= 1;
-                    if (px[y * 9 + x] < px[y * 9 + x + 1]) look |= 1;
-                }
-            return (look, size);
+            var c=small.GetPixel(i%9,i/9);
+            px[i]=(byte)((77*c.Red+150*c.Green+29*c.Blue)>>8);
         }
-        catch { return (null, size); }
+        ulong look = 0;
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+            {
+                look <<= 1;
+                if (px[y * 9 + x] < px[y * 9 + x + 1]) look |= 1;
+            }
+        return look;
     }
 
     /// <summary>
@@ -259,10 +284,11 @@ public sealed class MediaWatcher
                 return null;
             }
             using var ras = await reference.OpenReadAsync();
+            if (ras.Size is 0 or > 16 * 1024 * 1024) return null;
             using var input = ras.AsStreamForRead();
-            using var ms = new MemoryStream();
-            await input.CopyToAsync(ms);
-            return ms.Length > 0 ? ms.ToArray() : null;
+            var data = new byte[(int)ras.Size];
+            await input.ReadExactlyAsync(data);
+            return data;
         }
         catch (Exception ex) { Diag.Write("Cover: " + ex.Message); return null; }
     }

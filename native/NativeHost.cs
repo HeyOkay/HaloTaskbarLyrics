@@ -42,6 +42,9 @@ internal sealed partial class NativeHost : IDisposable
     internal MediaWatcher Media { get; } = new();
     internal MediaSnapshot? Snapshot { get; private set; }
     internal TrackInfo? Track { get; private set; }
+    internal bool ShowCaption { get; private set; }
+    bool? rectangularArt;
+    bool lyricsFound;
     internal List<LyricLine>? Lines { get; private set; }
     internal string? LyricStatus { get; private set; }
     internal TimeSpan Position => Snapshot is { } s ? s.Position + (s.Playing ? sincePoll.Elapsed * s.Rate : TimeSpan.Zero) : TimeSpan.Zero;
@@ -132,15 +135,21 @@ internal sealed partial class NativeHost : IDisposable
             {
                 Track=next?.Track;
                 key=Track?.Key;
+                rectangularArt = null;
+                lyricsFound = false;
+                UpdateCaption();
                 Wake();
                 BeginFetch(false);
                 if (Track!=null) _=RememberCoverAsync(Track);
             }
-            else if (next != null && Track?.Source != next.Track.Source)
+            else if (next != null && (Track?.Source != next.Track.Source || Track?.Video != next.Track.Video ||
+                Track?.Album != next.Track.Album))
             {
                 // The same song can move between players without changing
                 // the lyric key. Refresh its source without losing sync.
                 Track = next.Track;
+                rectangularArt = null;
+                UpdateCaption();
                 Wake();
                 _ = RememberCoverAsync(Track);
             }
@@ -150,14 +159,40 @@ internal sealed partial class NativeHost : IDisposable
         finally { polling=false; }
     }
 
+    void UpdateCaption()
+    {
+        bool show = Track != null && MediaPresentation.ShowCaption(Track, lyricsFound, rectangularArt);
+        if (ShowCaption == show) return;
+        ShowCaption = show;
+        Wake();
+    }
+
+    internal async Task<MediaWatcher.CoverImage?> ReadCoverAsync(TrackInfo track)
+    {
+        var image = await Media.GetCoverAsync(track);
+        if (!ReferenceEquals(track, Track) || App.Exiting) return null;
+        if (image != null)
+        {
+            rectangularArt = image.Rectangular;
+            UpdateCaption();
+        }
+        return image;
+    }
+
     // Remember thumbnail ownership even if the user never opens the panel.
     // Browsers sometimes keep publishing the last song's thumbnail.
     async Task RememberCoverAsync(TrackInfo track)
     {
         try
         {
+            if (!ShowCaption && !track.Video && MediaPresentation.Browser(track.Source))
+            {
+                await Task.Delay(180);
+                if (App.Exiting || !ReferenceEquals(track, Track)) return;
+                if (await ReadCoverAsync(track) is { Rectangular: true }) return;
+            }
             await Task.Delay(2000);
-            if (!App.Exiting && ReferenceEquals(track,Track)) await Media.GetCoverAsync(track);
+            if (!App.Exiting && ReferenceEquals(track,Track)) await ReadCoverAsync(track);
         }
         catch(Exception ex) { Diag.Write("Cover: "+ex.Message); }
     }
@@ -180,6 +215,8 @@ internal sealed partial class NativeHost : IDisposable
         {
             var value=await lyrics.GetAsync(track,force,cancel);
             if(cancel.IsCancellationRequested || App.Exiting) return;
+            lyricsFound = value != null;
+            UpdateCaption();
             if(value is { Instrumental:false, Synced:{ Length: >0 } timed } && LrcParser.Parse(timed) is { Count: >0 } lines)
                 Lines=lines;
             LyricStatus=Lines!=null ? null : value==null ? "notFound" : value.Instrumental ? "instrumental" : "untimed";

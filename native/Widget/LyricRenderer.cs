@@ -56,9 +56,10 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
         {
             // Track is stable between polls. Keep the same mask through the
             // lookup, an empty result, and any leading instrumental markers.
-            if (index >= 0 || !ReferenceEquals(track, host.Track))
+            var captionTrack = host.ShowCaption ? host.Track : null;
+            if (index >= 0 || !ReferenceEquals(track, captionTrack))
             {
-                track = host.Track;
+                track = captionTrack;
                 string? caption = track?.DisplayName;
                 if (index >= 0 || caption != current?.Text)
                 {

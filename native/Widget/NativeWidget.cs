@@ -309,7 +309,7 @@ internal sealed partial class NativeWidget : IDisposable
         {
             frame = new PausedFrame(_bounds.Left, _bounds.Top, _bounds.Width, _bounds.Height,
                 _settings.Glow ? hueTime : 0, noteLevel, glow, _fade, _press, _textAlpha,
-                _host.Track, _host.Snapshot?.HasTimeline == true ? _host.Lines : null, _host.Position + _host.TrackOffset);
+                _host.ShowCaption ? _host.Track : null, _host.Snapshot?.HasTimeline == true ? _host.Lines : null, _host.Position + _host.TrackOffset);
             if (_visible && _lastPausedFrame == frame)
             {
                 EnsureOnTop();

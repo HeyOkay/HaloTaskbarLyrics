@@ -101,6 +101,7 @@ internal sealed partial class NativeLyricsFlyout
 
     static string TrimLabel(string text, SKTypeface face, float size, float width)
     {
+        text = DisplayText.Hyphens(text);
         if (Measure(text, face, size) <= width) return text;
         int cut = FitText(text, face, size, width - Measure("…", face, size));
         return text[..cut].TrimEnd() + "…";

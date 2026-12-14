@@ -118,8 +118,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         track = null;
         cover?.Dispose();
         formerCover?.Dispose();
-        thumbnail?.Dispose();
-        cover = formerCover = thumbnail = null;
+        cover = formerCover = null;
         coverProgress = expansion = boxHeight = thumb = knob = lyricAlpha = 0;
         holdUntil = toastUntil = inputUntil = 0;
         thumbHover = expanded = false;

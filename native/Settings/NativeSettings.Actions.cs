@@ -58,7 +58,7 @@ internal sealed partial class NativeSettings
         Add("dockManual", !s.DockToLeft && !s.DockToTray && !s.DockToIcons && !s.DockToFirstIcon);
         Add("lock", s.Locked);
         Add("width", value: s.Width.ToString("0", L.Culture));
-        Add("offsetY", value: (-s.OffsetY).ToString("+0;−0;0", L.Culture));
+        Add("offsetY", value: (-s.OffsetY).ToString("+0;-0;0", L.Culture));
         Add("alignLeft", s.Align == "left");
         Add("alignCenter", s.Align is not ("left" or "right"));
         Add("alignRight", s.Align == "right");

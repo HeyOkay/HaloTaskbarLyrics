@@ -35,7 +35,7 @@ public static class LrcParser
             }
             if (times.Count == 0) continue;
 
-            var text = WordStamp.Replace(line, "").Trim();
+            var text = DisplayText.Hyphens(WordStamp.Replace(line, "").Trim());
             // Положительный offset по стандарту LRC сдвигает текст раньше
             foreach (var t in times)
                 result.Add(new LyricLine(t - TimeSpan.FromMilliseconds(offsetMs), text));
