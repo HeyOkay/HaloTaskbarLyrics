@@ -5,29 +5,17 @@ namespace TaskbarLyrics;
 
 // Only the halo is filtered. Keep fractional coverage until the two Gaussian
 // layers are composited, then quantize once for the layered Win32 bitmap.
-internal sealed partial class LyricGlow : IDisposable
+internal sealed partial class LyricGlow : GlowRaster
 {
-    readonly int pad, width, height, first, last;
-    readonly float[] coverage, source, row, near, far, kernel;
+    readonly float[] coverage;
     readonly Vector3[] colors;
     readonly float[] fadeX;
-    readonly SKBitmap tile;
     static readonly SKSamplingOptions Linear = new(SKFilterMode.Linear);
-    static readonly float[] noise = MakeNoise();
 
     internal unsafe LyricGlow(SKBitmap mask, float scale)
+        : base(mask.Width, mask.Height, (int)Math.Ceiling(3.5 * SungGlow.FarRadius(1) * scale / 3))
     {
-        // Leave space for 3.5 sigma at the strongest beat, on every side.
-        pad = (int)Math.Ceiling(3.5 * SungGlow.FarRadius(1) * scale / 3);
-        width = mask.Width + 2 * pad;
-        height = mask.Height + 2 * pad;
-        tile = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        coverage = new float[mask.Width * mask.Height];
-        source = new float[coverage.Length];
-        near = new float[width * height];
-        far = new float[width * height];
-        row = new float[width];
-        kernel = new float[pad + 1];
+        coverage = new float[source.Length];
         colors = new Vector3[width];
         fadeX = new float[width];
         first = mask.Height;
@@ -42,61 +30,6 @@ internal sealed partial class LyricGlow : IDisposable
             first = Math.Min(first, y);
             last = y;
         }
-    }
-
-    // Static interleaved gradient noise. All channels use the same threshold
-    // so premultiplied RGB stays <= alpha, even on the faintest outer pixels.
-    static float[] MakeNoise()
-    {
-        var table = new float[64 * 64];
-        for (int i = 0; i < table.Length; i++)
-            table[i] = (float)(52.9829189 * ((.06711056 * (i % 64) + .00583715 * (i / 64)) % 1) % 1);
-        return table;
-    }
-
-    static void Add(float[] src, int from, float[] dst, int to, int n, float weight)
-    {
-        var factor = new Vector<float>(weight);
-        var source = src.AsSpan(from, n);
-        var target = dst.AsSpan(to, n);
-        int i = 0;
-        for (; i <= n - Vector<float>.Count; i += Vector<float>.Count)
-        {
-            var v = Vector.LoadUnsafe(ref target[i]) + Vector.LoadUnsafe(ref source[i]) * factor;
-            v.StoreUnsafe(ref target[i]);
-        }
-        for (; i < n; i++) target[i] += source[i] * weight;
-    }
-
-    int Blur(float[] output, float sigma, int count)
-    {
-        int radius = Math.Min(pad, (int)Math.Ceiling(3.5f * sigma));
-        float sum = 1;
-        kernel[0] = 1;
-        for (int i = 1; i <= radius; i++)
-        {
-            kernel[i] = MathF.Exp(-.5f * i * i / (sigma * sigma));
-            sum += 2 * kernel[i];
-        }
-        for (int i = 0; i <= radius; i++) kernel[i] /= sum;
-        Array.Clear(output);
-        int stride = width - 2 * pad;
-        for (int y = first; y <= last; y++)
-        {
-            Array.Clear(row);
-            for (int k = -radius; k <= radius; k++)
-                Add(source, y * stride, row, pad + k, count, kernel[Math.Abs(k)]);
-            for (int k = -radius; k <= radius; k++)
-                Add(row, pad - radius, output, (pad + y + k) * width + pad - radius,
-                    count + 2 * radius, kernel[Math.Abs(k)]);
-        }
-        return radius;
-    }
-
-    static float Feather(float distance, float span)
-    {
-        float t = Math.Clamp(distance / span, 0, 1);
-        return t * t * (3 - 2 * t);
     }
 
     internal unsafe void Draw(SKCanvas canvas, float x, float centerY, float scale,
@@ -141,14 +74,10 @@ internal sealed partial class LyricGlow : IDisposable
                 int p = offset + i;
                 float a = (near[p] + far[p] * (1 - near[p] / 255f)) * fy * fadeX[i];
                 if (a <= 0) continue;
-                float d = noise[(j & 63) * 64 + (i & 63)];
-                Vector3 c = colors[i] * a + new Vector3(d);
-                pixels[p] = (uint)(a + d) << 24 | (uint)c.Z << 16 | (uint)c.Y << 8 | (uint)c.X;
+                pixels[p] = Pack(colors[i] * a, a, i, j);
             }
         }
         tile.NotifyPixelsChanged();
         canvas.DrawBitmap(tile, left, top, Linear);
     }
-
-    public void Dispose() => tile.Dispose();
 }

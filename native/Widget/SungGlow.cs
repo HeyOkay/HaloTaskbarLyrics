@@ -10,11 +10,11 @@ internal sealed partial class SungGlow : IDisposable
     internal static double NearRadius(double level) => 4 + 4 * level;
     internal static double FarRadius(double level) => 11 + 13 * level;
     internal static byte RingAlpha(double level) => (byte)(142.5 * (.5 + .5 * Math.Clamp(level, 0, 1)));
-    readonly SKColor[] _colors = new SKColor[Stops + 1], _ink = new SKColor[4], _ring = new SKColor[Stops];
-    readonly float[] _stops = new float[Stops + 1], _fill = [0, 0, 0, 1];
+    readonly SKColor[] _ink = new SKColor[4];
+    readonly float[] _fill = [0, 0, 0, 1];
     readonly SKPaint _paint = new() { IsAntialias = true };
     readonly SmoothOutline outline = new();
-    readonly SKMaskFilter?[] _blur = new SKMaskFilter[97];
+    readonly ControlGlow ringGlow = new();
     SKColor _accent, _secondary;
 
     internal void Configure(SKColor accent)
@@ -45,21 +45,6 @@ internal sealed partial class SungGlow : IDisposable
             _ink, _fill, SKShaderTileMode.Clamp);
     }
 
-    internal SKShader Wash(float x, float width, double fraction, double seconds, double level)
-    {
-        double edge = Math.Clamp(-.06 + fraction * 1.06, 0, 1);
-        for (int i = 0; i < Stops; i++)
-        {
-            _stops[i] = (float)(edge * i / (Stops - 1));
-            var c = Tint(_stops[i], seconds, level, false);
-            _colors[i] = new(c.R, c.G, c.B, c.A);
-        }
-        _stops[Stops] = (float)Math.Min(1, edge + .06);
-        _colors[Stops] = _colors[Stops - 1].WithAlpha(0);
-        return SKShader.CreateLinearGradient(new(x, 0), new(x + Math.Max(1, width), 0),
-            _colors, _stops, SKShaderTileMode.Clamp);
-    }
-
     static byte Alpha(double opacity) => (byte)Math.Round(255 * Math.Clamp(opacity, 0, 1));
 
     internal void DrawRing(SKCanvas canvas, float x, float y, float scale, double fade, double press,
@@ -72,23 +57,10 @@ internal sealed partial class SungGlow : IDisposable
         _paint.Style = SKPaintStyle.Stroke;
         if (enabled)
         {
-            for (int i = 0; i < Stops; i++)
-            {
-                var c = Tint(i / (double)(Stops - 1), seconds, envelope, true);
-                _ring[i] = new(c.R, c.G, c.B, c.A);
-            }
             double opacity = fade * GlyphGlow.HaloOpacity(level, .45, press);
-            using var shader = SKShader.CreateLinearGradient(new(-7.5f, 0), new(7.5f, 0),
-                _ring, SKShaderTileMode.Clamp);
-            _paint.Shader = shader;
-            _paint.Color = SKColors.White.WithAlpha(Alpha(RingOpacity * opacity));
-            BlurCircle(8, 5, FarRadius(envelope));
-            BlurCircle(7.5f, 3, NearRadius(envelope));
-            _paint.Shader = null;
             var pulse = GlyphGlow.At(level, true, attack);
-            _paint.Color = ink.WithAlpha(Alpha(pulse.Opacity * opacity));
-            BlurCircle(radius, GlyphGlow.Stroke, pulse.Radius);
-            _paint.MaskFilter = null;
+            ringGlow.Accent(canvas, this, -7.5f, 0, 15, GlyphGlow.Stroke, true, true,
+                seconds, envelope, opacity, ink, pulse.Opacity * opacity, pulse.Radius);
         }
         var alpha = fade * GlyphGlow.TaskbarInk(level, light);
         _paint.Color = ink.WithAlpha(Alpha(alpha));
@@ -101,20 +73,12 @@ internal sealed partial class SungGlow : IDisposable
             canvas.DrawCircle(0, 0, radius, _paint);
         }
         canvas.Restore();
-
-        void BlurCircle(float r, float stroke, double blur)
-        {
-            int index = Math.Clamp((int)Math.Round(blur * 4), 1, _blur.Length - 1);
-            _paint.StrokeWidth = stroke;
-            _paint.MaskFilter = _blur[index] ??= SKMaskFilter.CreateBlur(SKBlurStyle.Normal, index / 12f);
-            canvas.DrawCircle(0, 0, r, _paint);
-        }
     }
 
     public void Dispose()
     {
         _paint.Dispose();
         outline.Dispose();
-        foreach (var filter in _blur) filter?.Dispose();
+        ringGlow.Dispose();
     }
 }

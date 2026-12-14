@@ -5,6 +5,7 @@ internal static class CoverageChecks
 {
     internal static void Run()
     {
+        ControlGlowChecks.Run();
         using var paint=new SKPaint { IsAntialias=true,Color=SKColors.White,StrokeWidth=1.25f };
         using var outline=new SmoothOutline();
         using var ink=new SmoothInk();

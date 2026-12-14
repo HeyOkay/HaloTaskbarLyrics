@@ -19,6 +19,9 @@
     <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />
     <Compile Include="../native/Widget/LyricGlow.cs" />
+    <Compile Include="../native/Widget/GlowRaster.cs" />
+    <Compile Include="../native/Widget/ControlGlow.cs" />
+    <Compile Include="../native/Widget/StartWash.Smooth.cs" />
     <Compile Include="../ui/WindowStateStore.cs" />
     <Compile Include="../src/Taskbar/TaskListMotion.cs" />
     <Compile Include="../src/Taskbar/FrameRecovery.cs" />

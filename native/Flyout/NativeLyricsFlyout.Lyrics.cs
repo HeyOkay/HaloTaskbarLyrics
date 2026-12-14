@@ -236,9 +236,12 @@ internal sealed partial class NativeLyricsFlyout
         {
             float w = thumbHover ? 2.5f : GlyphGlow.Stroke;
             var rect = SKRect.Create(Box - 2 - w, thumbY, w, thumbH);
-            LineShadow(thumb);
-            canvas.DrawRoundRect(rect, w / 2, w / 2, ink);
-            ink.MaskFilter = null;
+            if (host.Prefs.Glow)
+            {
+                var pulse = GlyphGlow.At(level, true, beat);
+                thumbGlow.Begin(canvas, rect).DrawRoundRect(rect, w / 2, w / 2, glowMask);
+                thumbGlow.Shadow(canvas, accent, thumb * pulse.Opacity * GlyphGlow.HaloOpacity(level, .45), pulse.Radius);
+            }
             ink.Color = Alpha(accent, thumb);
             canvas.DrawRoundRect(rect, w / 2, w / 2, ink);
         }

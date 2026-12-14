@@ -15,6 +15,7 @@ internal sealed partial class StartButton : IDisposable
     static StartButton? instance;
     readonly SKPaint ink = new() { IsAntialias = true, StrokeWidth = GlyphGlow.Stroke };
     readonly StartWash wash;
+    SKBitmap? glowTile;
     readonly SmoothOutline outline = new();
     readonly Action wake;
     readonly nint parent;
@@ -172,7 +173,7 @@ internal sealed partial class StartButton : IDisposable
         if (press > .998) press = 1;
         int quantized = (int)Math.Round(Math.Clamp(level, 0, 1) * 255);
         var nextGlow = GlyphGlow.At(quantized / 255d, glowEnabled, Math.Round(attack * 255) / 255);
-        bool washChanged = glowEnabled && wash.Update(glowLevel, seconds);
+        bool washChanged = glowEnabled && wash.UpdateSmooth(glowLevel, seconds);
         if (dirty || previous != press || quantized != lastLevel || fade < 1 || glow != nextGlow || washChanged)
         {
             glow = nextGlow;
@@ -279,7 +280,7 @@ internal sealed partial class StartButton : IDisposable
         if (glow.Opacity > 0)
         {
             double halo = fade * GlyphGlow.HaloOpacity(level, .45, press);
-            wash.Draw(canvas, halo, glow, accent);
+            wash.DrawSmooth(canvas, ref glowTile, halo, glow, accent);
         }
         ink.Color = accent.WithAlpha((byte)Math.Round(fade * GlyphGlow.InkOpacity * 255));
         outline.Draw(canvas,ink,8,wash.Glyph);
@@ -374,6 +375,7 @@ internal sealed partial class StartButton : IDisposable
         cover = window = 0;
         surface?.Dispose();
         wash.Dispose();
+        glowTile?.Dispose();
         outline.Dispose();
         ink.Dispose();
     }

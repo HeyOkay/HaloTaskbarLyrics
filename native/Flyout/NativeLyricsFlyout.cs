@@ -106,6 +106,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         StopInput();
         ResetPending();
         rows.Clear();
+        ClearGlows();
         smoothInk.Clear();
         letters.Clear();
         lines = null;
@@ -139,6 +140,11 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         smoothInk.Dispose();
         outline.Dispose();
         palette.Dispose();
+        ringGlow.Dispose();
+        barGlow.Dispose();
+        iconGlow.Dispose();
+        thumbGlow.Dispose();
+        glowMask.Dispose();
         foreach (var f in filters) f?.Dispose();
     }
 

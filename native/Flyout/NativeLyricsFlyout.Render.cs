@@ -11,7 +11,6 @@ internal sealed partial class NativeLyricsFlyout
     readonly SKMaskFilter?[] filters = new SKMaskFilter?[81];
     readonly Dictionary<(SKTypeface Face, float Size), float> baselines = [];
     readonly Dictionary<Part, (string Text, float Left)[]> letters = [];
-    readonly SKColor[] ringTints = new SKColor[SungGlow.Stops];
     NativeTip? tip;
 
     SKMaskFilter? Blur(double sigma)
@@ -34,17 +33,7 @@ internal sealed partial class NativeLyricsFlyout
         float duration = host.Prefs.LetterFx ? .56f : .42f;
         float glow = current && host.Prefs.Glow
             ? MathF.Sin(Unit((age - duration - .2) / .5) * MathF.PI / 2) * (1 - row.Fade) * opacity : 0;
-        if (glow > 0 && progress > 0)
-        {
-            using var shader = palette.Wash(x, part.Width, progress, glowSeconds, glowLevel);
-            ink.Shader = shader;
-            ink.Color = Alpha(SKColors.White, glow * (float)SungGlow.Opacity);
-            ink.MaskFilter = Blur(SungGlow.FarRadius(glowLevel) / 3);
-            NativeSurfaceText.DrawBlob(canvas, part.Text, lyricsFace, TextSize, x, y, ink);
-            ink.MaskFilter = Blur(SungGlow.NearRadius(glowLevel) / 3);
-            NativeSurfaceText.DrawBlob(canvas, part.Text, lyricsFace, TextSize, x, y, ink);
-            ink.Shader = null;
-        }
+        if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, progress, glow);
         var color = host.Prefs.AccentSung ? sung : foreground;
         using var fillShader = fade > 0 && fade < 1 && host.Prefs.AccentSung
             ? SKShader.CreateLinearGradient(new(x + (1.35f * fade - .35f) * part.Width, 0),
@@ -132,10 +121,10 @@ internal sealed partial class NativeLyricsFlyout
         if (glow && host.Prefs.Glow)
         {
             var pulse = GlyphGlow.At(level, true, beat);
-            ink.Color = Alpha(color, (float)(pulse.Opacity * .55 * GlyphGlow.HaloOpacity(level, .8)));
-            ink.MaskFilter = Blur(pulse.Radius / 3);
-            NativeSurfaceText.DrawBlob(canvas, text, face, size, x, y, ink);
-            ink.MaskFilter = null;
+            var mask = iconGlow.Begin(canvas, SKRect.Create(x - size, y - size * 1.5f,
+                Measure(text, face, size) + 2 * size, 2.5f * size));
+            NativeSurfaceText.DrawBlob(mask, text, face, size, x, y, glowMask);
+            iconGlow.Shadow(canvas, color, pulse.Opacity * .55 * GlyphGlow.HaloOpacity(level, .8), pulse.Radius);
         }
         ink.Color = color;
         smoothInk.Draw(canvas, text, face, size, x, y, ink, Scale * fit);
@@ -168,9 +157,7 @@ internal sealed partial class NativeLyricsFlyout
         if (knob > .005f)
         {
             float knobX = BarLeft + (float)(Dragging ? dragFraction : fraction) * BarWidth;
-            LineShadow(knob);
-            canvas.DrawCircle(knobX, BarY, 5, ink);
-            ink.MaskFilter = null;
+            GlowDot(canvas, knobX, BarY, 5, knob * GlyphGlow.HaloOpacity(level, .45));
             ink.Color = Alpha(accent, knob);
             canvas.DrawCircle(knobX, BarY, 5, ink);
         }
@@ -209,14 +196,7 @@ internal sealed partial class NativeLyricsFlyout
                 b.Button == Target.Play && !Playing ? 1 : 0, 0, Alpha(color, alpha), true, illuminated);
             if (active)
             {
-                if (host.Prefs.Glow)
-                {
-                    var pulse = GlyphGlow.At(level, true, beat);
-                    ink.Color = Alpha(accent, (float)(pulse.Opacity * .55 * GlyphGlow.HaloOpacity(level, .8)));
-                    ink.MaskFilter = Blur(pulse.Radius / 3);
-                    canvas.DrawCircle(0, 11.5f, 1.5f, ink);
-                    ink.MaskFilter = null;
-                }
+                GlowDot(canvas, 0, 11.5f, 1.5f, .55 * GlyphGlow.HaloOpacity(level, .8));
                 ink.Color = accent;
                 canvas.DrawCircle(0, 11.5f, 1.5f, ink);
             }
@@ -227,61 +207,24 @@ internal sealed partial class NativeLyricsFlyout
     static string Clock(TimeSpan time) => time.TotalHours >= 1
         ? $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}" : $"{time.Minutes}:{time.Seconds:00}";
 
-    void LineShadow(float opacity)
-    {
-        var pulse = GlyphGlow.At(level, host.Prefs.Glow, beat);
-        ink.Color = Alpha(accent, opacity * (float)(pulse.Opacity * GlyphGlow.HaloOpacity(level, .45)));
-        ink.MaskFilter = Blur(pulse.Radius / 3);
-    }
-
     void DrawAccent(SKCanvas canvas, float x, float y, float width, float stroke, bool hot, float opacity, bool ring = false)
     {
-        void Shape(float weight)
-        {
-            if (ring)
-            {
-                ink.Style = SKPaintStyle.Stroke;
-                ink.StrokeWidth = weight;
-                canvas.DrawCircle(0, 0, (width - stroke) / 2, ink);
-                ink.Style = SKPaintStyle.Fill;
-            }
-            else canvas.DrawRoundRect(SKRect.Create(x, y - weight / 2, width, weight), weight / 2, weight / 2, ink);
-        }
         if (host.Prefs.Glow)
         {
-            float halo = opacity * (float)GlyphGlow.HaloOpacity(level, ring ? .6 : .45, hot ? 1 : 0);
-            for (int i = 0; i < ringTints.Length; i++)
-            {
-                var c = palette.Tint(i / (double)(ringTints.Length - 1), glowSeconds, glowLevel, true);
-                ringTints[i] = new(c.R, c.G, c.B, c.A);
-            }
-            using (var wash = SKShader.CreateLinearGradient(new(x, 0), new(x + width, 0), ringTints, SKShaderTileMode.Clamp))
-            {
-                ink.Shader = wash;
-                ink.Color = Alpha(SKColors.White, halo * (float)SungGlow.RingOpacity);
-                ink.MaskFilter = Blur(SungGlow.FarRadius(glowLevel) / 3);
-                Shape(5);
-                ink.MaskFilter = Blur(SungGlow.NearRadius(glowLevel) / 3);
-                Shape(3);
-                ink.Shader = null;
-            }
-            if (ring)
-            {
-                var pulse = GlyphGlow.At(level, true, beat);
-                ink.Color = Alpha(accent, halo * (float)pulse.Opacity + (hot ? .15f : 0));
-                ink.MaskFilter = Blur(pulse.Radius / 3);
-            }
-            else LineShadow(opacity * InkOpacity(hot));
-            Shape(stroke);
-            ink.MaskFilter = null;
+            double halo = opacity * GlyphGlow.HaloOpacity(level, ring ? .6 : .45, hot ? 1 : 0);
+            var pulse = GlyphGlow.At(level, true, beat);
+            double strength = ring ? halo * pulse.Opacity + (hot ? .15 : 0)
+                : opacity * InkOpacity(hot) * pulse.Opacity * GlyphGlow.HaloOpacity(level, .45);
+            (ring ? ringGlow : barGlow).Accent(canvas, palette, x, y, width, stroke, ring, false,
+                glowSeconds, glowLevel, halo, accent, strength, pulse.Radius);
         }
         ink.Color = Alpha(accent, InkOpacity(hot) * opacity);
         if (ring)
         {
-            ink.StrokeWidth=stroke;
-            outline.Draw(canvas,ink,(width-stroke)/2);
+            ink.StrokeWidth = stroke;
+            outline.Draw(canvas, ink, (width - stroke) / 2);
         }
-        else Shape(stroke);
+        else canvas.DrawRoundRect(SKRect.Create(x, y - stroke / 2, width, stroke), stroke / 2, stroke / 2, ink);
     }
 
     void DrawNotice(SKCanvas canvas)
