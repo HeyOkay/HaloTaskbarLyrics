@@ -3,22 +3,24 @@
 (() => {
   "use strict";
   if (window !== window.top) return;
-  const installed = Symbol.for("HaloTaskbarLyrics.page.v1");
+  const installed = Symbol.for("HaloTaskbarLyrics.page.v2");
   if (window[installed]) return;
   window[installed] = true;
 
-  const input = "HaloTaskbarLyrics:control:v1";
-  const output = "HaloTaskbarLyrics:media:v1";
+  const input = "HaloTaskbarLyrics:control:v2";
+  const output = "HaloTaskbarLyrics:media:v2";
   const session = navigator.mediaSession;
   const actions = new Map();
   const observed = new WeakSet();
+  const started = new WeakSet();
+  const failed = new WeakSet();
   const detached = new Set();
   const recency = new WeakMap();
   const vk = /(^|\.)(vk\.com|vk\.ru|vkmusic\.ru)$/.test(location.hostname);
   const youtube = /(^|\.)youtube\.com$/.test(location.hostname);
-  const events = ["play", "playing", "pause", "ended", "emptied", "loadedmetadata",
+  const events = ["play", "playing", "pause", "ended", "emptied", "loadstart", "error", "loadedmetadata",
     "durationchange", "seeked", "ratechange", "volumechange"];
-  let serial = 0, pending, heartbeat, sent, positionState;
+  let serial = 0, pending, heartbeat, sent, positionState, playingSession;
   const number = n => Number.isFinite(n) && n > 0 ? n : 0;
   const clean = s => typeof s === "string" ? s.trim().slice(0, 512) : "";
 
@@ -36,6 +38,14 @@
   function changed(e) {
     if (!(e.target instanceof HTMLMediaElement)) return;
     if (e.type === "play" || e.type === "playing") recency.set(e.target, ++serial);
+    if (e.type === "playing") {
+      started.add(e.target);
+      failed.delete(e.target);
+    } else if (["emptied","loadstart","error","ended"].includes(e.type)) {
+      started.delete(e.target);
+      failed.delete(e.target);
+      playingSession = null;
+    }
     schedule();
   }
   for (const name of events) document.addEventListener(name, changed, true);
@@ -88,11 +98,13 @@
     }
     let best = null, score = -1;
     for (const m of candidates) {
-      if (m.ended || m.error || m.srcObject || (!m.currentSrc && !m.src)) continue;
+      if (m.ended || m.error || m.srcObject || failed.has(m) || (!m.currentSrc && !m.src)) continue;
+      // Restored YouTube tabs can already have a title, duration and a seek
+      // offset. Only played ranges or actual playback are evidence of a player.
+      if (!started.has(m) && !m.played.length) continue;
       const video = m instanceof HTMLVideoElement;
       const main = youtube && m.closest("#movie_player");
       if (video && !main && (m.muted || m.volume === 0) && !m.controls) continue;
-      if (m.paused && !main && !m.currentTime && !recency.has(m) && !m.played.length) continue;
       const rank = (!m.paused ? 32 : 0) + (!m.muted && m.volume > 0 ? 16 : 0) +
         (main || (vk && !video) ? 8 : 0) + (m.controls ? 4 : 0);
       if (rank > score || (rank === score && (recency.get(m) || 0) > (recency.get(best) || 0))) {
@@ -105,8 +117,18 @@
 
   function snapshot(media) {
     const meta = session?.metadata;
-    // Never report a page just for having a document title or a preload.
-    if (!media && (!meta?.title || !session.playbackState || session.playbackState === "none")) return null;
+    // Keep an action-only player on pause only after this document played it.
+    // Cached metadata alone cannot resume a track.
+    if (!media) {
+      if (youtube || !meta?.title || !session.playbackState || session.playbackState === "none") {
+        playingSession = null;
+        return null;
+      }
+      if (session.playbackState === "playing") {
+        if (!actions.has("pause")) return null;
+        playingSession = meta;
+      } else if (!actions.has("play") || playingSession !== meta) return null;
+    }
     const title = clean(meta?.title) || clean(document.title).replace(/ - YouTube$/, "");
     if (!title) return null;
     const playing = media ? !media.paused : session.playbackState === "playing";
@@ -137,8 +159,8 @@
 
   async function command({ action, request, position }) {
     let ok = false;
+    const media = player();
     try {
-      const media = player();
       const state = snapshot(media);
       if (!state) return;
       if (action === "seek") {
@@ -158,7 +180,12 @@
         await actions.get(name)({ action: name });
       } else return;
       ok = true;
-    } catch { /* e.g. autoplay blocked by Chrome */ }
+    } catch {
+      if (action === "play") {
+        if (media?.paused) failed.add(media);
+        playingSession = null;
+      }
+    }
     finally {
       send({ type: "result", request, ok });
       schedule();

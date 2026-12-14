@@ -12,7 +12,7 @@ const event = () => ({addListener(fn) {this.fire=fn;}});
 const pipe = () => ({
   sent:[], onDisconnect:event(), onMessage:event(),
   postMessage(data) {this.sent.push(data);},
-  disconnect() {this.done=true;this.onDisconnect.fire();}
+  disconnect() {this.done=true;this.onDisconnect.fire?.();}
 });
 const host = pipe();
 const chrome = {
@@ -20,18 +20,23 @@ const chrome = {
     id, onConnect:event(), onMessage:event(),onInstalled:event(),
     getManifest:()=>manifest, connectNative(name) {assert.equal(name,registration.name);return host;}
   },
-  tabs:{onUpdated:event(),onRemoved:event()}, permissions:{onRemoved:event()}
+  tabs:{onUpdated:event(),onRemoved:event(),onReplaced:event()}, permissions:{onRemoved:event()}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chrome/background.js'),'utf8'),
   {chrome,URL,crypto,clearTimeout,setTimeout});
-function tab(tabId,url) {
+function tab(tabId,url,flags={},documentLifecycle='active') {
   const p = pipe();
   p.name='media';
-  p.sender={id,url,tab:{id:tabId,url},frameId:0};
+  p.sender={id,url,tab:{id:tabId,url,...flags},frameId:0,documentLifecycle};
   chrome.runtime.onConnect.fire(p);
-  p.onMessage.fire({type:'state',title:'Same',site:'forged',id:'forged',position:1,canPlay:true});
+  if (!p.done) p.onMessage.fire({type:'state',title:'Same',site:'forged',id:'forged',position:1,canPlay:true});
   return p;
 }
+for (const state of ['prerender','cached','pending_deletion'])
+  assert(tab(1,'https://www.youtube.com/',{},state).done);
+assert(tab(1,'https://www.youtube.com/',{discarded:true}).done);
+assert(tab(1,'https://www.youtube.com/',{frozen:true}).done);
+assert.equal(host.sent.length,0);
 const a = tab(2,'https://vk.com/audio?private=1');
 const b = tab(3,'https://www.youtube.com/watch?v=AbC12345678&private=2');
 assert.equal(host.sent.length,2);
@@ -47,6 +52,18 @@ a.onMessage.fire({type:'result',id:yt.id,request:12,ok:true});
 assert.equal(host.sent.at(-1).id,vk.id);
 chrome.tabs.onUpdated.fire(3,{url:'https://www.youtube.com/watch?v=0123456789a'});
 assert.equal(host.sent.at(-1).youtube,'0123456789a');
+for (const why of ['discarded','frozen']) {
+  const cold = tab(9,'https://www.youtube.com/watch?v=AbC12345678');
+  chrome.tabs.onUpdated.fire(9,{[why]:true});
+  assert(cold.done);
+  cold.onMessage.fire({type:'state',title:'Late message',canPlay:true});
+  assert.equal(host.sent.at(-1).type,'remove');
+}
+const old = tab(4,'https://vk.com/music');
+const fresh = tab(4,'https://vk.com/audio');
+assert(old.done && !fresh.done);
+chrome.tabs.onReplaced.fire(8,4);
+assert(fresh.done);
 a.disconnect();
 assert.equal(host.sent.at(-1).type,'remove');
 assert(!host.done);

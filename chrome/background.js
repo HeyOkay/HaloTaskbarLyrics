@@ -48,6 +48,16 @@ function forget(source) {
   }
 }
 
+function retire(source) {
+  source.retired = true;
+  forget(source);
+  source.port.disconnect();
+}
+
+function retireTab(tabId) {
+  for (const source of sources.values()) if (source.tab === tabId) retire(source);
+}
+
 // Only the origin's hostname and a public YouTube video ID cross the bridge.
 // Never relay arbitrary page messages, full URLs, HTML or artwork URLs.
 function identify(source, url) {
@@ -69,19 +79,23 @@ function clean(s, length) {
 chrome.runtime.onConnect.addListener(port => {
   const sender = port.sender;
   if (port.name !== 'media' || sender?.id !== chrome.runtime.id || sender.frameId !== 0 ||
-      !sender.tab || sender.tab.incognito || !sender.url?.startsWith('https://')) {
+      !sender.tab || sender.tab.incognito || sender.tab.discarded || sender.tab.frozen ||
+      (sender.documentLifecycle && sender.documentLifecycle !== 'active') ||
+      !sender.url?.startsWith('https://')) {
     port.disconnect();
     return;
   }
   const source = {id:crypto.randomUUID(), port, tab:sender.tab.id};
   identify(source, sender.tab.url || sender.url);
-  port.onDisconnect.addListener(() => forget(source));
+  port.onDisconnect.addListener(() => { source.retired = true; forget(source); });
   port.onMessage.addListener(m => {
+    if (source.retired) return;
     if (m?.type === 'result' && Number.isSafeInteger(m.request) && sources.has(source.id)) {
       send({type:'result', id:source.id, request:m.request, ok:m.ok === true});
       return;
     }
     if (m?.type !== 'state') return;
+    if (!m.playing && !m.canPlay) { forget(source); return; }
     const title = clean(m.title,512);
     if (!title) return;
     source.state = {
@@ -92,13 +106,19 @@ chrome.runtime.onConnect.addListener(port => {
       rate:Number.isFinite(m.rate) ? m.rate : 1,
       canPlay:!!m.canPlay, canSeek:!!m.canSeek, canNext:!!m.canNext, canPrevious:!!m.canPrevious
     };
-    sources.set(source.id,source);
+    if (!sources.has(source.id)) {
+      sources.set(source.id,source);
+      // Replaced documents can keep their old port until a navigation commits.
+      for (const old of sources.values())
+        if (old.tab === source.tab && old !== source) retire(old);
+    }
     if (native) publish(source);
     else openHost();
   });
 });
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.discarded || change.frozen) { retireTab(tabId); return; }
   if (!change.url?.startsWith('https://')) return;
   for (const source of sources.values()) {
     if (source.tab === tabId && new URL(change.url).hostname === source.site) {
@@ -107,9 +127,8 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
     }
   }
 });
-chrome.tabs.onRemoved.addListener(id => {
-  for (const source of sources.values()) if (source.tab === id) forget(source);
-});
+chrome.tabs.onRemoved.addListener(retireTab);
+chrome.tabs.onReplaced.addListener((added, removed) => retireTab(removed));
 
 async function inject(tabId) {
   for (const [world,file] of [['MAIN','page.js'],['ISOLATED','content.js']]) {
@@ -136,7 +155,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await registerSites();
   const {origins} = await chrome.permissions.getAll();
   if (origins.length) for (const tab of await chrome.tabs.query({url:origins})) {
-    if (!tab.incognito && !tab.discarded) await inject(tab.id).catch(() => {});
+    if (!tab.incognito && !tab.discarded && !tab.frozen) await inject(tab.id).catch(() => {});
   }
 });
 chrome.permissions.onRemoved.addListener(registerSites);

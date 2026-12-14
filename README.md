@@ -100,7 +100,8 @@ Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
 3. Reload existing VK and YouTube tabs and start each player once. In the widget press
    `P`, expand **Chrome** and select the track. Press **Automatic** to release the selection.
 
-The extension picks one media player per tab, including paused players. Playback controls
+The extension picks one media player per tab. YouTube videos appear after playback starts
+and remain available on pause. Frozen and discarded tabs are hidden. Playback controls
 depend on the site and Chrome's autoplay rules. Players in embedded frames are excluded.
 For another HTTPS site click the extension and grant access to that site. Incognito is disabled.
 

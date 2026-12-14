@@ -2,12 +2,12 @@
 // Never pass page-supplied objects, URLs, destinations or actions to the worker.
 (() => {
   "use strict";
-  if (window !== window.top || globalThis.__haloLyricsMediaV1) return;
-  globalThis.__haloLyricsMediaV1 = true;
-  const input = "HaloTaskbarLyrics:control:v1";
-  const output = "HaloTaskbarLyrics:media:v1";
+  if (window !== window.top || globalThis.__haloLyricsMediaV2) return;
+  globalThis.__haloLyricsMediaV2 = true;
+  const input = "HaloTaskbarLyrics:control:v2";
+  const output = "HaloTaskbarLyrics:media:v2";
   const outstanding = new Map();
-  let port, reconnect, active = true, state, delay = 500, flush, lastSent = -Infinity;
+  let port, reconnect, active = !document.prerendering, state, delay = 500, flush, lastSent = -Infinity;
 
   function notify(message) {
     window.dispatchEvent(new CustomEvent(input, { detail: JSON.stringify(message) }));
@@ -101,15 +101,21 @@
     if (port) delay = 500;
     if (flush === undefined) flush = setTimeout(publish, Math.max(0, 150 - (performance.now() - lastSent)));
   });
-  window.addEventListener("pagehide", () => {
+  function suspend() {
     active = false;
     state = null;
     disconnect();
     flush = undefined;
-  });
-  window.addEventListener("pageshow", () => {
+  }
+  function resume() {
+    if (document.prerendering) return;
     active = true;
     notify({ type: "query" });
-  });
-  notify({ type: "query" });
+  }
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", resume);
+  document.addEventListener("freeze", suspend);
+  document.addEventListener("resume", resume);
+  document.addEventListener("prerenderingchange", resume);
+  if (active) notify({ type: "query" });
 })();
