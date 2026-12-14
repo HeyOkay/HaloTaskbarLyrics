@@ -159,15 +159,8 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                     double fade = Math.Sin(Math.Min(1, (age - .42) * 2) * Math.PI / 2);
                     if (exit) fade *= Math.Max(0, 1 - progress / (line.Slow ? .7 : .5));
                     double phase = host.Snapshot?.Playing == true ? seconds : Math.Floor(seconds * 30) / 30;
-                    using var wash = palette.Wash(x, mask.Width, line.Fill, phase, glow);
-                    ink.Shader = wash;
-                    ink.Color = SKColors.White.WithAlpha(Alpha(SungGlow.Opacity * fade * alpha));
-                    ink.ImageFilter = Blur(SungGlow.FarRadius(glow) * scale);
-                    mask.Draw(canvas, x, y, ink);
-                    ink.ImageFilter = Blur(SungGlow.NearRadius(glow) * scale);
-                    mask.Draw(canvas, x, y, ink);
-                    ink.ImageFilter = null;
-                    ink.Shader = null;
+                    mask.DrawGlow(canvas, x, y, scale, palette, line.Fill, phase, glow,
+                        SungGlow.Opacity * fade * alpha);
                 }
                 else if (!prefs.Glow && age >= .42 && !exit)
                 {
