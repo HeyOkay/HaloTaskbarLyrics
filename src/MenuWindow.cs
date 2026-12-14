@@ -27,6 +27,7 @@ public static class MenuWindow
     static NativeSkiaMenu? menu;
 
     public static bool IsOpen => menu?.IsOpen == true;
+    internal static void Tick() => menu?.Tick();
     internal static bool IsPresented => menu?.IsPresented == true;
     public static void CloseOpen() => menu?.Hide();
 

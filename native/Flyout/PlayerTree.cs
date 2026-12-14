@@ -1,5 +1,15 @@
 namespace TaskbarLyrics;
 
+internal static class SourceCaption
+{
+    internal static (string Top, string Bottom) Rows(string player, string? site)
+    {
+        if (!string.IsNullOrWhiteSpace(site)) return (site, player);
+        var words = player.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return words.Length == 2 ? (words[0], words[1]) : ("", player);
+    }
+}
+
 internal readonly record struct PlayerRow(MediaWatcher.Player? Player, bool Nested, int Count, bool Selected)
 {
     public bool Group => Count > 0;

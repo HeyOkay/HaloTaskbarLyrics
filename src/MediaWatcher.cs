@@ -10,6 +10,10 @@ public sealed record TrackInfo(string Artist, string Title, string Album, TimeSp
     public bool Video { get; init; }
     internal int SessionVersion { get; init; }
     internal BrowserTabId? Tab { get; init; }
+    // SMTC can reuse the same Chrome session for different tabs. This
+    // identity is for matching only; Tab still owns the transport route.
+    internal BrowserTabId? MatchedTab { get; init; }
+    internal BrowserTabId? Identity => Tab ?? MatchedTab;
     internal string? Site { get; init; }
     internal string? YouTubeId { get; init; }
     public string DisplayName => DisplayText.Hyphens(string.IsNullOrWhiteSpace(Artist) ? Title : $"{Artist} - {Title}");
@@ -28,29 +32,41 @@ internal sealed class SourceTransition
 {
     const int GraceMs = 1600;
     internal MediaSnapshot? Last { get; private set; }
+    TrackInfo? lastSource;
     long? since;
     internal bool Waiting => since.HasValue;
 
     internal void Reset()
     {
         Last = null;
+        lastSource = null;
         since = null;
+    }
+
+    internal static bool SamePlayer(TrackInfo a, TrackInfo b)
+    {
+        if (a.Identity != null && b.Identity != null) return a.Identity == b.Identity;
+        if (a.Source != b.Source) return false;
+        if (!MediaPresentation.Browser(a.Source)) return true;
+        if (a.Site != null && b.Site != null && a.Site != b.Site) return false;
+        if (a.YouTubeId != null && b.YouTubeId != null && a.YouTubeId != b.YouTubeId) return false;
+        return a.Key == b.Key;
     }
 
     internal bool Accept(MediaSnapshot? candidate, bool missingPin, long now)
     {
-        if (Last is { } previous)
+        bool inactiveOther = candidate is { Playing: false } && lastSource != null &&
+            !SamePlayer(lastSource, candidate.Track);
+        if (Last != null && (missingPin || candidate == null || inactiveOther))
         {
-            bool same = candidate != null && previous.Track.Tab == candidate.Track.Tab &&
-                previous.Track.Source == candidate.Track.Source;
-            if (missingPin || (!same && candidate?.Playing != true))
-            {
-                since ??= now;
-                if (now - since.Value < GraceMs) return false;
-            }
+            since ??= now;
+            if (now - since.Value < GraceMs) return false;
         }
         since = null;
-        Last = candidate;
+        // Expiring the grace period can clear a lost source, but must
+        // never promote a paused bystander, even on the following poll.
+        Last = inactiveOther ? null : candidate;
+        if (Last != null) lastSource = Last.Track;
         return true;
     }
 }
@@ -100,6 +116,38 @@ public sealed class MediaWatcher
     }
 
     static bool Chrome(string id) => id.Contains("chrome", StringComparison.OrdinalIgnoreCase);
+
+    // SMTC knows which app is playing, but the service may be in a background
+    // tab. Only borrow its display metadata when the match is unambiguous.
+    static MediaSnapshot? MatchingTab(TrackInfo track, MediaSnapshot[] tabs)
+    {
+        if (tabs.Length == 0 || !Chrome(track.Source) || track.Tab != null) return null;
+        MediaSnapshot? match = null;
+        foreach (var tab in tabs)
+        {
+            var candidate = tab.Track;
+            if (!string.Equals(track.Title, candidate.Title, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(track.Artist, candidate.Artist, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match != null) return null;
+            match = tab;
+        }
+        return match;
+    }
+
+    internal static MediaSnapshot WithTabDetails(MediaSnapshot windows, MediaSnapshot[] tabs)
+    {
+        var tab = MatchingTab(windows.Track, tabs);
+        if (tab == null) return windows;
+        var match = tab.Track;
+        return windows with
+        {
+            Track = windows.Track with { Site = match.Site, YouTubeId = match.YouTubeId,
+                Video = match.Video, MatchedTab = match.Tab },
+            // During a skip, SMTC can publish another tab's old title with
+            // the outgoing song's Playing flag. Respect an explicit pause.
+            Playing = windows.Playing && tab.Playing
+        };
+    }
 
     internal static Player[] MergePlayers(Player[] windows, MediaSnapshot[] tabs, BrowserTabId? pinned)
     {
@@ -170,8 +218,9 @@ public sealed class MediaWatcher
         if ((_pinned == null || !_pinned.Equals(s)) && tabs.Length > 0 &&
             (s == null || s.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing))
         {
+            var previousTab = transition.Last?.Track.Identity;
             var active = Array.Find(tabs, t => t.Playing) ??
-                (activeTab != null ? Array.Find(tabs, t => t.Track.Tab == activeTab) : null);
+                (previousTab != null ? Array.Find(tabs, t => t.Track.Tab == previousTab) : null);
             if (active != null || s == null) return Commit(active ?? tabs[0], null);
         }
         if (s == null) return Commit(null, null);
@@ -210,7 +259,10 @@ public sealed class MediaWatcher
             c.IsPlayPauseToggleEnabled || c.IsPlayEnabled || c.IsPauseEnabled,
             c.IsPreviousEnabled, c.IsNextEnabled, c.IsPlaybackPositionEnabled && hasTimeline,
             c.IsShuffleEnabled, c.IsRepeatEnabled, pb!.IsShuffleActive, pb.AutoRepeatMode);
-        return Commit(new MediaSnapshot(track, pos, playing, rate, hasTimeline) { Controls = controls }, s);
+        var snapshot = WithTabDetails(new MediaSnapshot(track, pos, playing, rate, hasTimeline) { Controls = controls }, tabs);
+        if (!Manual && !snapshot.Playing && Array.Find(tabs, t => t.Playing) is { } live)
+            return Commit(live, null);
+        return Commit(snapshot, s);
     }
 
     MediaSnapshot? Commit(MediaSnapshot? snapshot, Session? session)
@@ -223,6 +275,8 @@ public sealed class MediaWatcher
             snapshot = snapshot with { Track = snapshot.Track with { SessionVersion = version } };
         }
         if (!transition.Accept(snapshot, missingPin, Environment.TickCount64)) return transition.Last;
+        snapshot = transition.Last;
+        tab = snapshot?.Track.Tab;
         if (missingPin)
         {
             _pinned = null;

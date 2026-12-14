@@ -8,6 +8,45 @@ internal static class MediaPresentationChecks
         if (!success) throw new Exception(message);
     }
 
+    static void CheckLabelScroll()
+    {
+        var motion = new LabelScroll(66,12,140,230);
+        Check(new LabelScroll(66,13,140,140).Offset(4) == 0 && new LabelScroll(18,11,140,58).Offset(12) == 0,
+            "Short and exact-fit names stay still");
+        for (int i = 0; i < 3; i++)
+        {
+            double start = i * motion.Cycle;
+            Check(motion.Offset(start + .01) == 0 && motion.Offset(start + 1.49) == 0 &&
+                motion.Offset(start + 1.65) > 0, "Reading pause on each wrap");
+            Check(Math.Abs(motion.Offset(start + 4) - motion.Offset(start + 3) - 18) < .001 &&
+                Math.Abs(motion.Offset(start + motion.Cycle - .01) - motion.Period) < .01,
+                "Constant speed and soft stop at left edge");
+        }
+        foreach (float density in new[]{1f, 1.25f, 1.5f, 2f})
+        {
+            using var raster = new SmoothInk();
+            using var paint = new SKPaint { IsAntialias = true };
+            using var face = SKTypeface.FromFamilyName("Segoe UI");
+            using var frame = new SKBitmap((int)(380*density),(int)(64*density));
+            using var canvas = new SKCanvas(frame);
+            canvas.Scale(density);
+            foreach (float offset in new[]{0f,45f,90f,motion.Period})
+            {
+                canvas.Clear(SKColors.Transparent);
+                motion.Draw(canvas,raster,new string('█',24),face,44,offset,new SKColor(122,155,183,165),paint,density);
+                int left=(int)Math.Round(motion.Left*density);
+                int right=(int)Math.Round((motion.Left+motion.Width)*density);
+                int y=(int)(39*density);
+                int MaxAlpha(int begin, int end) => Enumerable.Range(begin,end-begin).Max(x => (int)frame.GetPixel(x,y).Alpha);
+                Check(MaxAlpha(0,left-1)==0 && MaxAlpha(right+1,frame.Width)==0 &&
+                    MaxAlpha(left+30,left+60) >= 160, "Artist stays inside its own row");
+                Check((MaxAlpha(left,left+3) > 110) == (offset == 0 || offset == motion.Period) &&
+                    MaxAlpha(right-3,right) < 110, "Left side becomes readable on each pause");
+            }
+        }
+        Console.WriteLine("OK one-way label scroll, speed, wrap and edge fade at 100–200% DPI");
+    }
+
     static void CheckDissolve()
     {
         static CoverArt Art(SKColor color, int height = 80)
@@ -63,6 +102,39 @@ internal static class MediaPresentationChecks
         Check(covers.Previous == final && covers.Current == null && covers.Progress(7.5) == 1 &&
             !covers.Moving && final.Large.Handle == 0, "Missing art dissolves to fallback after lookup");
         covers.Clear();
+        var song = new TrackInfo("Artist","Track","Album",TimeSpan.FromMinutes(3),"Chrome");
+        var full = Art(SKColors.Coral,45);
+        var original = full.Large;
+        int load = covers.Begin(song);
+        covers.Offer(load, full, 8);
+        covers.Cancel();
+        covers.Suspend(song);
+        var late = Art(SKColors.White);
+        covers.Offer(load, late, 8.1);
+        Check(original.Handle == 0 && late.Large.Handle == 0 && covers.Current == null &&
+            full.Large.Width == 64 && full.Large.Height == 36, "Only the compact frame survives close");
+        int reopened = covers.Begin(song);
+        covers.Finish(reopened, 10);
+        Check(covers.Current == full && !covers.Moving && full.Large.GetPixel(2,2) == SKColors.Coral,
+            "Immediate preview survives a failed refresh");
+        covers.Offer(reopened, Art(SKColors.Green), 11);
+        var newest = Art(SKColors.Blue);
+        covers.Offer(reopened, newest, 11.1);
+        covers.Suspend(song);
+        covers.Begin(song);
+        Check(covers.Current == newest && newest.Large.ByteCount == 16384 && full.Large.Handle == 0,
+            "Reopen during dissolve keeps newest decoded art");
+        covers.Suspend(song);
+        covers.Begin(song with { Source = "Other" });
+        Check(covers.Current == null && newest.Large.Handle == 0, "Never reuse another player's preview");
+        covers.Offer(covers.Begin(song), Art(SKColors.Red), 12);
+        var different = song with { Title = "Next track" };
+        covers.Begin(different);
+        covers.Suspend(different);
+        covers.Begin(different);
+        Check(covers.Current == null, "Closing during a track change never mislabels old art");
+        covers.Clear();
+        Console.WriteLine("OK compact cover cache, repeated open, late decode and track isolation");
         Console.WriteLine("OK cover dissolve, delayed, rapid and missing art at 55/445px");
     }
 
@@ -77,8 +149,9 @@ internal static class MediaPresentationChecks
         Check(g.Accept(first,false,0) && !g.Accept(other,false,500) && g.Waiting && g.Last == first &&
             g.Accept(next,false,591) && !g.Waiting && g.Last == next, "91 ms Yandex gap never promotes paused Chrome");
         Check(g.Accept(next with { Playing = false },false,600), "Real pause is immediate");
-        Check(!g.Accept(null,false,700) && !g.Accept(other,false,2100) && g.Accept(other,false,2300),
-            "Empty metadata and fallback share a bounded timeout");
+        Check(!g.Accept(null,false,700) && !g.Accept(other,false,2100) && g.Accept(other,false,2300) &&
+            g.Last == null && g.Accept(other,false,2350) && g.Last == null,
+            "Losing a source never promotes a paused one after timeout");
         Check(g.Accept(first,false,2400) && g.Accept(other with { Playing = true },false,2410),
             "A new playing source wins immediately in automatic mode");
         Check(!g.Accept(first,true,2500) && g.Waiting, "Missing manual source gets time to return");
@@ -88,11 +161,18 @@ internal static class MediaPresentationChecks
         var pinned = other with { Track = other.Track with { Tab = tab } };
         Check(g.Accept(pinned with { Playing = true },false,2600) && !g.Accept(other,true,2610) &&
             g.Accept(pinned,false,2700), "Pinned tab survives a temporary gap");
-        Console.WriteLine("OK media transitions, paused fallback, manual selection and recovery");
+        Console.WriteLine("OK media transitions, paused source exclusion, manual selection and recovery");
     }
 
     static void CheckPlayers()
     {
+        Check(SourceCaption.Rows("Яндекс Музыка",null) == ("Яндекс","Музыка") &&
+            SourceCaption.Rows("Apple Music",null) == ("Apple","Music") &&
+            SourceCaption.Rows("Spotify",null) == ("","Spotify") &&
+            SourceCaption.Rows("Chrome","VK Music") == ("VK Music","Chrome") &&
+            SourceCaption.Rows("Яндекс Браузер","VK Музыка") == ("VK Музыка","Яндекс Браузер"),
+            "Right column retains both website and browser, or splits a two-word app");
+        Console.WriteLine("OK two-line source captions");
         var a = new MediaWatcher.Player(null!, "Chrome", "Same song", false, false, "Artist");
         var b = a with { Selected = true, Playing = true };
         var other = a with { Source = "Spotify.exe" };
@@ -119,6 +199,23 @@ internal static class MediaPresentationChecks
         Check(vk.Track.Site == "VK Music" && vk.Track.YouTubeId == null && vk.Position == vk.Track.Duration &&
             vk.Controls.CanPlayPause && vk.Controls.CanSeek && !vk.Controls.CanNext, "VK metadata and capabilities");
         var tab2 = vk with { Track = vk.Track with { Tab = second, Site = "YouTube" }, Playing = false };
+        var windows = vk with { Track = vk.Track with { Tab = null, Site = null } };
+        var smtcVk = MediaWatcher.WithTabDetails(windows,[vk]);
+        Check(smtcVk.Track is { Site: "VK Music", Tab: null } && smtcVk.Track.Identity == id &&
+            MediaWatcher.WithTabDetails(windows,[vk,tab2]).Track.Site == null &&
+            MediaWatcher.WithTabDetails(windows with { Track = windows.Track with { Source = "YandexMusic" } },[vk]).Track.Site == null,
+            "Automatic source uses the matching website without rerouting controls or guessing between tabs");
+        var g = new SourceTransition();
+        var pausedVideo = MediaWatcher.WithTabDetails(windows,[tab2]);
+        Check(!pausedVideo.Playing && g.Accept(smtcVk,false,0) && !g.Accept(pausedVideo,false,1) &&
+            g.Last == smtcVk && g.Accept(vk with { Playing = false }, false, 32) &&
+            !g.Accept(pausedVideo,false,100) && g.Accept(pausedVideo,false,2000) && g.Last == null &&
+            g.Accept(pausedVideo,false,6000) && g.Last == null && g.Accept(smtcVk,false,7000) &&
+            g.Last == smtcVk, "Chrome pause belongs to the tab, even through long skips and recycled SMTC");
+        g.Reset();
+        Check(g.Accept(windows,false,0) && !g.Accept(windows with { Playing = false,
+            Track = windows.Track with { Title = "Video" } },false,10), "Chrome without an extension");
+        Console.WriteLine("OK VK skip with paused YouTube, same Chrome session, stale playing flag and no extension");
         var merged = MediaWatcher.MergePlayers([other,a],[vk,tab2],second);
         Check(merged.Length == 3 && merged[0] == other && merged[1].Tab == id && merged[2].Selected &&
             !merged[1].SameTarget(merged[2]), "No SMTC duplicate, same song in multiple tabs remains selectable");
@@ -130,6 +227,7 @@ internal static class MediaPresentationChecks
     internal static void Run()
     {
         CheckTrackChange();
+        CheckLabelScroll();
         CheckDissolve();
         CheckPlayers();
         CheckYouTube();

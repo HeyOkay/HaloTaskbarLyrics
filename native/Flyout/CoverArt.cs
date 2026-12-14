@@ -7,6 +7,15 @@ internal sealed partial class CoverArt(SKBitmap large, SKBitmap small, SKBitmap?
 {
     internal SKBitmap Large => large;
 
+    // The compact bitmap is already filtered. Keep it and the tiny wash,
+    // with no second decode or bitmap copy on the UI thread.
+    internal void KeepPreviewOnly()
+    {
+        if (ReferenceEquals(large, small)) return;
+        large.Dispose();
+        large = small;
+    }
+
     internal static CoverArt? Decode(byte[] bytes, int displaySize, bool youtubeWide = false)
     {
         using var stream = new SKMemoryStream(bytes);
@@ -121,6 +130,6 @@ internal sealed partial class CoverArt(SKBitmap large, SKBitmap small, SKBitmap?
     {
         wash?.Dispose();
         small.Dispose();
-        large.Dispose();
+        if (!ReferenceEquals(large, small)) large.Dispose();
     }
 }

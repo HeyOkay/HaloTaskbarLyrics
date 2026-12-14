@@ -124,6 +124,7 @@ internal sealed partial class NativeHost : IDisposable
             meter.Enable(Prefs.Visualizer && Snapshot?.Playing == true);
             widget.Tick();
             if(flyout.IsOpen) flyout.Tick();
+            if(MenuWindow.IsOpen) MenuWindow.Tick();
             SetRate(Snapshot?.Playing == true || now<awakeThrough || widget.Animating || flyout.IsOpen || MenuWindow.IsPresented ? rate : 30);
         }
         catch(Exception ex) { App.Log("Frame: "+ex); }

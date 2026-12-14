@@ -10,6 +10,18 @@ internal sealed class TaskbarTimeline
     internal static bool IsRest(string text) => text.All(c =>
         char.IsWhiteSpace(c) || c is '♪' or '♫' or '♬' or '♩' || char.IsSurrogate(c));
 
+    // The title timeout follows playback. Only the space left before the
+    // vocals depends on the user's lyric offset and display lead.
+    internal double? IntroFade(TimeSpan playback, TimeSpan lyricPosition)
+    {
+        if (playback.TotalSeconds < 5 || source == null || firstSung < 0) return null;
+        double remaining = (source[firstSung].Time - lyricPosition).TotalSeconds;
+        return remaining > 0 ? Dissolve(remaining, remaining) : 0;
+    }
+
+    internal static double Dissolve(double pause, double remaining) =>
+        Math.Min(Math.Clamp(pause * .6, .8, 4), remaining * .9);
+
     internal int IndexAt(List<LyricLine>? lines, TimeSpan position)
     {
         if (source != lines)

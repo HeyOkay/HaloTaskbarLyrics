@@ -12,15 +12,45 @@ internal sealed class CoverDissolve
     internal CoverArt? Previous { get; private set; }
     internal bool Moving => Previous != null;
     CoverArt? queued;
+    CoverArt? preview;
+    TrackInfo? previewFor;
     bool pending, received;
     double start;
 
-    internal int Begin()
+    internal int Begin(TrackInfo? track = null)
     {
         queued?.Dispose();
         queued = null;
         pending = received = false;
+        if (preview != null)
+        {
+            if (track == previewFor && Current == null)
+            {
+                Current = preview;
+                received = true;
+            }
+            else preview.Dispose();
+            preview = null;
+            previewFor = null;
+        }
         return ++Request;
+    }
+
+    // Stop late callbacks on close, but retain frames through the exit slide.
+    internal void Cancel() => Request++;
+
+    internal void Suspend(TrackInfo? track)
+    {
+        // The visible cover may still belong to the previous song. Never
+        // cache it until the current request has accepted a frame.
+        var best = track != null && received ? queued ?? Current : null;
+        if (best == queued) queued = null;
+        if (best == Current) Current = null;
+        Clear();
+        if (best == null) return;
+        best.KeepPreviewOnly();
+        preview = best;
+        previewFor = track;
     }
 
     internal void Offer(int request, CoverArt art, double now)

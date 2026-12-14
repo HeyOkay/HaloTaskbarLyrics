@@ -77,7 +77,9 @@ internal sealed partial class NativeLyricsFlyout
     {
         index = -1;
         if (!IsOpen) return Target.None;
-        if (player.Length > 0 && x >= sourceLeft - 5 && x <= SourceRight + 5 && Math.Abs(y - SourceY) <= 8)
+        float sourceStart = sourceTop.Length == 0 && y < ArtistY - 8 ? iconsLeft : sourceLeft;
+        if (sourceBottom.Length > 0 && x >= sourceStart - 5 && x <= SourceRight + 5 &&
+            y >= TitleY - 8 && y <= ArtistY + 8)
             return Target.Source;
         if (choosing && y < 0)
         {

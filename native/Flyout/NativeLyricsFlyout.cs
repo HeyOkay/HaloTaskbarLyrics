@@ -99,7 +99,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         tip = null;
         ReleasePress();
         hover = default;
-        covers.Begin();
+        covers.Cancel();
         CancelVideo();
     }
 
@@ -116,8 +116,8 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         smoothInk.Clear();
         letters.Clear();
         lines = null;
+        covers.Suspend(track);
         track = null;
-        covers.Clear();
         coverProgress = expansion = boxHeight = thumb = knob = lyricAlpha = 0;
         holdUntil = toastUntil = inputUntil = 0;
         thumbHover = expanded = false;
@@ -136,6 +136,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         disposed = true;
         if (!IsVisible) ResetContent();
         base.Dispose();
+        covers.Clear();
         textFace.Dispose();
         titleFace.Dispose();
         icons.Dispose();
@@ -182,6 +183,9 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         glowLevel = pulse.Glow;
         glowSeconds = NativeWidget.GlowSeconds;
         UpdateTrack(opening);
+        float previousArtist = artistOffset, previousTitle = titleOffset;
+        artistOffset = artistScroll.Offset(now - labelsSince);
+        titleOffset = titleScroll.Offset(now - labelsSince);
         if (choosing && !loadingPlayers && now >= refreshPlayersAt) RefreshPlayers();
         UpdatePlayer(dt);
         coverProgress = Unit(coverProgress + (expanded ? 1 : -1) * dt / .42);
@@ -196,7 +200,8 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
         // cadence during a transition, scrub, hover or scroll return.
-        bool moving = opening || host.Snapshot?.Playing == true || level > .001f ||
+        bool moving = opening || artistOffset != previousArtist || titleOffset != previousTitle ||
+            host.Snapshot?.Playing == true || level > .001f ||
             pressed != Target.None || now < inputUntil || now < toastUntil + .1 ||
             covers.Moving || now < trackSince + .4 || now < lineChanged + 1.3 ||
             now < wheelUntil + 1 || boxHeight != target || coverProgress != (expanded ? 1 : 0) ||

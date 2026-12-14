@@ -21,6 +21,10 @@ internal sealed partial class NativeSkiaMenu
     POINT? previousPointer;
 
     internal bool IsOpen => levels.Count != 0;
+    internal void Tick()
+    {
+        if (IsOpen) levels[0].TickHeader();
+    }
     internal bool IsPresented => IsOpen || owned.Any(level => level.FromWidget && level.IsClosing);
     void Post(Action callback)
     {

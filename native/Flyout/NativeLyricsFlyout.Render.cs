@@ -136,45 +136,69 @@ internal sealed partial class NativeLyricsFlyout
         smoothInk.Draw(canvas, text, face, size, x, y, ink, Scale * fit);
     }
 
-    const string Speaker = "\uE994";
-    const float PlayerSize = 11, SpeakerSize = 12, SpeakerGap = 4;
-    float speakerX, speakerY;
+    const string Speaker = "\uE993";
+    const float PlayerSize = 11, SpeakerSize = 12, ArrowSize = 9, SpeakerGap = 4;
+    const string ArrowUp = "\uE70E", ArrowDown = "\uE70D";
+    SKPoint speaker, arrowUp, arrowDown;
+    float iconsLeft;
+    LabelScroll titleScroll, artistScroll;
+    double labelsSince;
+    float titleOffset, artistOffset;
 
     void LayoutSource()
     {
-        if (player.Length == 0) return;
-        float iconWidth = Measure(Speaker, icons, SpeakerSize);
-        var fullArtist = track?.Artist.Trim() ?? "";
-        float reserve = fullArtist.Length == 0 ? 0 : Math.Min(96, Measure(fullArtist, textFace, 12)) + 12;
-        player = TrimLabel(player, textFace, PlayerSize, SourceRight - 66 - reserve - SpeakerGap - iconWidth - 16);
-        speakerX = Measure(player, textFace, PlayerSize) + SpeakerGap;
-        sourceLeft = SourceRight - speakerX - iconWidth - 16;
-        artist = TrimLabel(fullArtist, textFace, 12, sourceLeft - 66 - 12);
+        if (sourceBottom.Length == 0) return;
+        artist = DisplayText.Hyphens(track?.Artist.Trim().ReplaceLineEndings(" ") ?? "");
+        title = DisplayText.Hyphens(track?.Title.Trim().ReplaceLineEndings(" ") ?? "");
+        const float left = 66;
 
-        // The text and icon fonts have different ascenders. Use the same
-        // x-height/cap-height centre as the widget and the actual speaker ink.
+        // Centre both arrows on the speaker's visible ink, ignoring side bearings.
         const float em = 1024;
         using var font = new SKFont(textFace, em) { Hinting = SKFontHinting.None };
         using var symbol = new SKFont(icons, em) { Hinting = SKFontHinting.None };
         font.MeasureText("x", out var x);
         font.MeasureText("H", out var cap);
-        symbol.MeasureText(Speaker, out var glyph);
         float textCenter = BaselineOffset(textFace, PlayerSize) + (x.Top + cap.Top) * PlayerSize / (4 * em);
-        speakerY = textCenter - BaselineOffset(icons, SpeakerSize) - glyph.MidY * SpeakerSize / em;
+        symbol.MeasureText(Speaker, out var speakerBounds);
+        iconsLeft = SourceRight - speakerBounds.Width * SpeakerSize / em;
+        float iconCenter = (iconsLeft + SourceRight) / 2;
+        SKPoint Icon(SKRect glyph, float size, float y) =>
+            new(iconCenter - glyph.MidX * size / em,
+                y + textCenter - BaselineOffset(icons, size) - glyph.MidY * size / em);
+        symbol.MeasureText(ArrowUp, out var upBounds);
+        symbol.MeasureText(ArrowDown, out var downBounds);
+        speaker = Icon(speakerBounds, SpeakerSize, ArtistY);
+        arrowUp = Icon(upBounds, ArrowSize, TitleY);
+        arrowDown = Icon(downBounds, ArrowSize, TitleY);
+
+        float right = iconsLeft - SpeakerGap;
+        float maxWidth = right - left - 12 - 108;
+        sourceBottom = TrimLabel(sourceBottom, textFace, PlayerSize, maxWidth);
+        sourceTop = TrimLabel(sourceTop, textFace, PlayerSize, maxWidth);
+        topLeft = right - Measure(sourceTop, textFace, PlayerSize);
+        bottomLeft = right - Measure(sourceBottom, textFace, PlayerSize);
+        sourceLeft = Math.Min(topLeft, bottomLeft);
+        float titleRight = sourceTop.Length == 0 ? iconsLeft : sourceLeft;
+        titleScroll = new(left, 13, titleRight - left - 12, Measure(title, titleFace, 13));
+        artistScroll = new(left, 12, sourceLeft - left - 12, Measure(artist, textFace, 12));
+        labelsSince = now;
     }
 
     void DrawPlayer(SKCanvas canvas)
     {
         float opacity = MathF.Sin(Unit((now - trackSince) / .35) * MathF.PI / 2);
-        Label(canvas, title, titleFace, 13, 66, 26, Alpha(foreground, opacity));
-        Label(canvas, artist, textFace, 12, 66, SourceY, Alpha(muted, opacity));
-        if (player.Length != 0)
+        titleScroll.Draw(canvas, smoothInk, title, titleFace, TitleY + BaselineOffset(titleFace, titleScroll.Size),
+            titleOffset, Alpha(foreground, opacity), ink, Scale * fit);
+        artistScroll.Draw(canvas, smoothInk, artist, textFace, ArtistY + BaselineOffset(textFace, artistScroll.Size),
+            artistOffset, Alpha(muted, opacity), ink, Scale * fit);
+        if (sourceBottom.Length != 0)
         {
-            float sourceY = SourceY;
             var sourceColor = Alpha(hover == Target.Source || host.Media.Manual || choosing ? accent : muted, opacity);
-            Label(canvas, player, textFace, PlayerSize, sourceLeft, sourceY, sourceColor);
-            Label(canvas, Speaker, icons, SpeakerSize, sourceLeft + speakerX, sourceY + speakerY, sourceColor);
-            Label(canvas, choosing ? "\uE70D" : "\uE70E", icons, 9, SourceRight - 5, sourceY, sourceColor, true);
+            Label(canvas, sourceTop, textFace, PlayerSize, topLeft, TitleY, sourceColor);
+            Label(canvas, sourceBottom, textFace, PlayerSize, bottomLeft, ArtistY, sourceColor);
+            var arrow = choosing ? arrowDown : arrowUp;
+            Label(canvas, choosing ? ArrowDown : ArrowUp, icons, ArrowSize, arrow.X, arrow.Y, sourceColor);
+            Label(canvas, Speaker, icons, SpeakerSize, speaker.X, speaker.Y, sourceColor);
         }
         if (Timeline)
         {
@@ -295,7 +319,7 @@ internal sealed partial class NativeLyricsFlyout
             tip?.Hide();
             return;
         }
-        var b = hover == Target.Source ? (Button: Target.Source, X: (sourceLeft + SourceRight) / 2, Y: SourceY) :
+        var b = hover == Target.Source ? (Button: Target.Source, X: (sourceLeft + SourceRight) / 2, Y: TitleY) :
             Buttons.First(b => b.Button == hover);
         var name = hover switch
         {

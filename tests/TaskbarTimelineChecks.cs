@@ -13,6 +13,14 @@ internal static class TaskbarTimelineChecks
         Check(null, 0, -1);
         Check([], 123000, -1);
         Check(LrcParser.Parse("[00:00]♪\n[00:04]\n[00:09]♫"), 120000, -1);
+        double? Fade(double playback, double offset = 0) =>
+            timeline.IntroFade(TimeSpan.FromSeconds(playback),TimeSpan.FromSeconds(playback+offset));
+        if (Fade(120) != null) throw new Exception("No sung lyrics: retain title");
+        var intro = LrcParser.Parse("[00:00]♪\n[00:04]♫\n[00:19]First");
+        Check(intro, 4999, -1);
+        if (Fade(4.999,2) != null || Fade(5) != 4 || Fade(5,-1) != 4 || Fade(18.9) is not (>0 and <.1) ||
+            Fade(1) != null) throw new Exception("Five seconds then slow fade, short gap, lead and rewind");
+        Check(intro, 19000, 2);
         var song = LrcParser.Parse("[00:00]\n[00:01]♪\n[00:03.5]A\n[00:06]♫\n[00:15]B\n[00:17]");
         Check(song, 3499, -1);
         Check(song, 3500, 2);
@@ -22,6 +30,7 @@ internal static class TaskbarTimelineChecks
         Check(song, 500, -1);
         Check(LrcParser.Parse("[00:00]First line"), 0, 0);
         Check(null, 180000, -1);
+        if (Fade(180) != null) throw new Exception("Untimed music keeps its caption");
         Console.WriteLine("OK taskbar caption during intro, untimed track, rests and rewind");
     }
 }

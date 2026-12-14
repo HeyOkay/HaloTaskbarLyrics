@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Diagnostics;
 using SkiaSharp;
 using TaskbarLyrics;
 using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
@@ -10,10 +10,20 @@ internal sealed partial class NativeSkiaMenu
     sealed partial class Level(NativeSkiaMenu owner) : NativeSkiaSurface(owner.Post)
     {
         const float ButtonWidth = 28, StepInset = 8;
-        readonly record struct Row(float Top, float Height, string[]? Titles = null, string[]? Details = null)
+        readonly record struct Row(float Top, float Height)
         {
             internal float Bottom => Top + Height;
         }
+
+        sealed record Caption(string Text, LabelScroll Motion, float Baseline, bool Title)
+        {
+            public float Offset;
+        }
+        readonly List<Caption> moving = [];
+        SmoothInk? headerInk;
+        // Moving labels already have 4x supersampled ink. Keep the rest of
+        // the menu at physical resolution while the header is ticking.
+        protected override int MaxRasterScale => moving.Count == 0 ? base.MaxRasterScale : 1;
 
         readonly List<Row> rows = [];
         readonly SKTypeface textFace = SKTypeface.FromFamilyName(
@@ -81,37 +91,32 @@ internal sealed partial class NativeSkiaMenu
             float padding = 8 + 8 + column + 10, body = 0;
             foreach (var entry in Entries)
             {
-                if (entry.IsHeader)
-                {
-                    float measured = Math.Max(MeasureTitle(entry.Header),
-                        entry.Detail.Length == 0 ? 0 : MeasureDetail(entry.Detail));
-                    body = Math.Max(body, Math.Min(measured, 320 - padding));
-                }
-                else if (!entry.IsSeparator)
-                {
-                    float extra = 0;
-                    if (entry.Children is { Count: > 0 })
-                        extra = NativeMenuVisualContract.ChildWidthReservation(
-                            MeasureGlyph(NativeMenuVisualContract.ChevronGlyph, NativeMenuVisualContract.ChevronSize));
-                    if (entry.Value != null) extra = 16 + 2 * ButtonWidth + valueWidth;
-                    body = Math.Max(body, Measure(entry.Header) + extra);
-                }
+                // Only commands determine menu width. Media captions scroll inside it.
+                if (entry.IsHeader || entry.IsSeparator) continue;
+                float extra = 0;
+                if (entry.Children is { Count: > 0 })
+                    extra = NativeMenuVisualContract.ChildWidthReservation(
+                        MeasureGlyph(NativeMenuVisualContract.ChevronGlyph, NativeMenuVisualContract.ChevronSize));
+                if (entry.Value != null) extra = 16 + 2 * ButtonWidth + valueWidth;
+                body = Math.Max(body, Measure(entry.Header) + extra);
             }
 
             float minimum = owner.levels.Count == 0 || owner.levels[0] == this ? 180 : 96;
             width = MathF.Ceiling(Math.Min(Math.Max(minimum, padding + body), owner.work.Width / scale) * scale) / scale;
             float y = 4;
             rows.Clear();
+            moving.Clear();
+            headerInk?.Clear();
             foreach (var entry in Entries)
             {
                 if (entry.IsHeader)
                 {
                     float available = Math.Max(1, width - padding);
-                    var titles = Wrap(entry.Header, available, MeasureTitle);
-                    var details = Wrap(entry.Detail, available, MeasureDetail);
-                    float h = 8 + titles.Length * titleLine + (details.Length > 0 ? 8 + details.Length * detailLine : 0)
-                        + 8 + 8 + 1 / scale;
-                    rows.Add(new(y, h, titles, details));
+                    AddCaption(entry.Header, titleFace, 13, y + 8, available, true);
+                    if (entry.Detail.Length != 0)
+                        AddCaption(entry.Detail, detailFace, 11, y + 16 + titleLine, available, false);
+                    float h = 8 + titleLine + (entry.Detail.Length > 0 ? 8 + detailLine : 0) + 16 + 1 / scale;
+                    rows.Add(new(y, h));
                     y += h;
                     continue;
                 }
@@ -122,34 +127,30 @@ internal sealed partial class NativeSkiaMenu
             height = MathF.Ceiling((y + 4) * scale) / scale;
         }
 
-        static string[] Wrap(string text, float available, Func<string, float> measure)
+        void AddCaption(string text, SKTypeface face, float size, float top, float available, bool title)
         {
-            if (text.Length == 0) return [];
-            if (measure(text) <= available) return [text];
-            List<string> result = [];
-            string current = "";
-            foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            var origin = NativeMenuTextLayout.Origin(face, size, 12 + column, top, LayoutScale);
+            var motion = new LabelScroll(origin.X, size, available, NativeMenuTextLayout.Measure(text, face, size));
+            if (motion.Period > 0) moving.Add(new(text, motion, origin.Y, title));
+        }
+
+        internal void TickHeader()
+        {
+            if (moving.Count == 0 || disposed || !IsVisible || IsClosing) return;
+            if (AdvanceHeader(Stopwatch.GetElapsedTime(LastShowTicks).TotalSeconds)) Refresh();
+        }
+
+        internal bool AdvanceHeader(double age)
+        {
+            bool changed = false;
+            foreach (var label in moving)
             {
-                string candidate = current.Length == 0 ? word : current + " " + word;
-                if (measure(candidate) <= available) { current = candidate; continue; }
-                if (current.Length > 0) result.Add(current);
-                current = word;
-                if (measure(word) <= available) continue;
-                current = "";
-                var elements = StringInfo.GetTextElementEnumerator(word);
-                while (elements.MoveNext())
-                {
-                    string element = elements.GetTextElement();
-                    if (current.Length > 0 && measure(current + element) > available)
-                    {
-                        result.Add(current);
-                        current = "";
-                    }
-                    current += element;
-                }
+                float next = label.Motion.Offset(age);
+                if (MathF.Round(next * LayoutScale * 4) == MathF.Round(label.Offset * LayoutScale * 4)) continue;
+                label.Offset = next;
+                changed = true;
             }
-            if (current.Length > 0) result.Add(current);
-            return result.ToArray();
+            return changed;
         }
 
         internal void ShowPanel(RECT bounds, bool light, bool child)
@@ -208,6 +209,16 @@ internal sealed partial class NativeSkiaMenu
             canvas.ResetMatrix();
             canvas.DrawPicture(labels);
             canvas.Restore();
+            if (moving.Count == 0) return;
+            canvas.Save();
+            if (height > viewportHeight) canvas.ClipRect(new(0, 4, bounds.Right, bounds.Bottom - 4));
+            canvas.Translate(0, -scrollOffset);
+            headerInk ??= new();
+            foreach (var label in moving)
+                label.Motion.Draw(canvas, headerInk, label.Text, label.Title ? titleFace : detailFace,
+                    label.Baseline, label.Offset, label.Title ? NativeMenuVisualContract.Foreground(Light)
+                    : NativeMenuVisualContract.Muted(Light), paint, scale);
+            canvas.Restore();
         }
 
         void ClearLabels()
@@ -231,19 +242,16 @@ internal sealed partial class NativeSkiaMenu
                 var entry = Entries[i];
                 if (entry.IsHeader)
                 {
-                    float y = row.Top + 8;
-                    foreach (var title in row.Titles!)
+                    float available = width - 26 - column;
+                    if (MeasureTitle(entry.Header) <= available)
                     {
-                        var pt = NativeMenuTextLayout.Origin(titleFace, 13, left, y, LayoutScale);
-                        NativeSurfaceText.Draw(canvas, title, titleFace, 13, pt.X, pt.Y, foreground);
-                        y += titleLine;
+                        var pt = NativeMenuTextLayout.Origin(titleFace, 13, left, row.Top + 8, LayoutScale);
+                        NativeSurfaceText.Draw(canvas, entry.Header, titleFace, 13, pt.X, pt.Y, foreground);
                     }
-                    y += 8;
-                    foreach (var detail in row.Details!)
+                    if (entry.Detail.Length > 0 && MeasureDetail(entry.Detail) <= available)
                     {
-                        var pt = NativeMenuTextLayout.Origin(detailFace, 11, left, y, LayoutScale);
-                        NativeSurfaceText.Draw(canvas, detail, detailFace, 11, pt.X, pt.Y, muted);
-                        y += detailLine;
+                        var pt = NativeMenuTextLayout.Origin(detailFace, 11, left, row.Top + 16 + titleLine, LayoutScale);
+                        NativeSurfaceText.Draw(canvas, entry.Detail, detailFace, 11, pt.X, pt.Y, muted);
                     }
                     paint.Color = NativeMenuVisualContract.Contour;
                     canvas.DrawRect(12, row.Bottom - 4 - 1 / scale, bounds.Width - 24, 1 / scale, paint);
@@ -451,6 +459,7 @@ internal sealed partial class NativeSkiaMenu
             disposed = true;
             CancelHoverTimer();
             base.Dispose();
+            headerInk?.Dispose();
             ClearLabels();
             textFace.Dispose();
             titleFace.Dispose();

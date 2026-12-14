@@ -92,10 +92,43 @@ internal sealed partial class NativeSkiaMenu
                 Check(Math.Abs(root.RowTop(1)-header)<.01, "Halo header and physical divider");
                 root.MoveSelection(1);
                 Check(root.Selected == 1, "Keyboard skips header");
+                Check(!root.AdvanceHeader(4), "No refresh for short labels");
+                root.Replace(idle,dpi);
+                int commandWidth = root.Width;
                 var longTitle = new string('W', 150);
                 root.Replace(MenuWindow.QuickActions(true,()=>{},()=>{},shifts.Add,()=>{},longTitle,
                     "Группа 👩‍🎤"),dpi);
-                Check(root.Width == Math.Ceiling(320*dpi) && root.RowTop(1)>header, "Wrap long metadata");
+                Check(root.Width == commandWidth && Math.Abs(root.RowTop(1)-header)<.01,
+                    "Long titles keep a single row and never widen the menu");
+                Check(!root.AdvanceHeader(1) && root.AdvanceHeader(2) && !root.AdvanceHeader(2),
+                    "Long title moves only after initial hold");
+                root.Replace(MenuWindow.QuickActions(true,()=>{},()=>{},shifts.Add,()=>{},"Song",longTitle),dpi);
+                Check(root.Width == commandWidth && !root.AdvanceHeader(1) && root.AdvanceHeader(3) &&
+                    Math.Abs(root.RowTop(1)-header)<.01, "Long artist scrolls independently in the same bounds");
+                root.Replace(MenuWindow.QuickActions(true,()=>{},()=>{},shifts.Add,()=>{},
+                    "Long title: " + longTitle, "Исполнитель: " + longTitle), dpi);
+                Check(root.Width == commandWidth, "Two overflowing labels preserve command width");
+                var render = typeof(Level).GetMethod("Draw", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                using var frame = new SKBitmap(root.Width, root.Height);
+                using var canvas = new SKCanvas(frame);
+                canvas.Scale(dpi);
+                byte[] Snapshot(double age)
+                {
+                    root.AdvanceHeader(age);
+                    canvas.Clear(SKColors.Transparent);
+                    render.Invoke(root, [canvas, SKRect.Create(root.Width/dpi, root.Height/dpi), dpi]);
+                    canvas.Flush();
+                    return frame.Bytes;
+                }
+                var still = Snapshot(0);
+                Check(still.SequenceEqual(Snapshot(1.45)), "Initial menu reading pause");
+                var later = Snapshot(4);
+                int split = (int)(dpi * (16 + NativeMenuTextLayout.LineHeight(title,13))) * frame.RowBytes;
+                int commands = (int)(dpi * header) * frame.RowBytes;
+                Check(!still.AsSpan(0,split).SequenceEqual(later.AsSpan(0,split)) &&
+                    !still.AsSpan(split,commands-split).SequenceEqual(later.AsSpan(split,commands-split)) &&
+                    still.AsSpan(commands).SequenceEqual(later.AsSpan(commands)),
+                    "Both labels move while command pixels stay unchanged");
                 using var sub = test.Create([new(){Header="A"}],dpi);
                 Check(sub.Width == Math.Ceiling(96*dpi), "Halo child minimum");
             }

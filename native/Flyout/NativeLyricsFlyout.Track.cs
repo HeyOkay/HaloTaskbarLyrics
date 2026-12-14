@@ -16,23 +16,22 @@ internal sealed partial class NativeLyricsFlyout
         videoLoad = null;
     }
     double trackSince, toastUntil;
-    string title = "", artist = "", player = "", toast = "";
+    string title = "", artist = "", sourceBottom = "", sourceTop = "", toast = "";
 
     void UpdateTrack(bool opening)
     {
         if (track == host.Track)
         {
-            if (site != host.VideoPreview?.Site) UpdateSource();
+            if (opening || site != host.VideoPreview?.Site) UpdateSource();
             return;
         }
         track = host.Track;
         trackSince = opening ? double.NegativeInfinity : now;
         ResetPending();
         ReleasePress();
-        title = TrimLabel(track?.Title ?? "", titleFace, 13, 262);
         host.VideoPreview?.Observe();
         UpdateSource();
-        int request = covers.Begin();
+        int request = covers.Begin(track);
         CancelVideo();
         if (track != null) LoadCover(request, track);
         else covers.Finish(request, now);
@@ -230,9 +229,9 @@ internal sealed partial class NativeLyricsFlyout
     void UpdateSource()
     {
         site = host.VideoPreview?.Site;
-        player = track == null ? L.S("choosePlayer") : site == null ? PlayerName(track.Source).Trim() :
-            $"{SiteName(site)} · {PlayerName(track.Source)}";
-        if (player.Length == 0) player = L.S("choosePlayer");
+        var name = track == null ? "" : PlayerName(track.Source).Trim();
+        (sourceTop, sourceBottom) = name.Length == 0 ? ("", L.S("choosePlayer")) :
+            SourceCaption.Rows(name, site == null ? null : SiteName(site));
         LayoutSource();
     }
 
