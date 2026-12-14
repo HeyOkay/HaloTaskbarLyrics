@@ -7,6 +7,8 @@ internal sealed partial class NativeLyricsFlyout
     sealed record Choice(PlayerRow Row, string Name, string Detail = "", string Site = "", float SiteWidth = 0,
         string? IconId = null);
     readonly Dictionary<string, SKBitmap?> playerIcons = new(StringComparer.OrdinalIgnoreCase);
+    int playerIconSize;
+    int DesiredIconSize => Math.Clamp((int)MathF.Round(18 * Scale * fit, MidpointRounding.AwayFromZero), 1, 256);
     float nameShift, detailShift, countShift;
     const float TabIndent = 22, NameOffset = 42;
     const float TabRight = PanelWidth - Pad - PlayerListLayout.Gap - 12;
@@ -53,13 +55,37 @@ internal sealed partial class NativeLyricsFlyout
         return -(cap.MidY + lower.MidY) * size / (2 * em) - BaselineOffset(face, size);
     }
 
-    async void LoadPlayerIcon(string id)
+    void RefreshPlayerIcons()
     {
-        if (!playerIcons.TryAdd(id, null)) return;
+        bool resized = playerIconSize != DesiredIconSize;
+        playerIconSize = DesiredIconSize;
+        foreach (var key in playerIcons.Keys)
+        {
+            if (choices.Any(c => string.Equals(c.IconId, key, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (resized) LoadPlayerIcon(key, playerIconSize);
+                continue;
+            }
+            playerIcons.Remove(key, out var oldIcon);
+            oldIcon?.Dispose();
+        }
+        foreach (var choice in choices)
+            if (choice.IconId is { } id && playerIcons.TryAdd(id, null))
+                LoadPlayerIcon(id, playerIconSize);
+    }
+
+    async void LoadPlayerIcon(string id, int size)
+    {
         SKBitmap? bitmap = null;
-        try { bitmap = await Task.Run(() => SourceIcon.ReadBitmap(id)); }
+        try { bitmap = await Task.Run(() => SourceIcon.ReadBitmap(id, size)); }
         catch (Exception ex) { Diag.Write("Player icon: " + ex.GetType().Name); }
-        if (disposed || !playerIcons.TryGetValue(id, out var current) || current != null) { bitmap?.Dispose(); return; }
+        if (bitmap == null) return;
+        if (disposed || size != playerIconSize || !playerIcons.TryGetValue(id, out var current))
+        {
+            bitmap.Dispose();
+            return;
+        }
+        current?.Dispose();
         playerIcons[id] = bitmap;
         if (choosing) inputUntil = now + .25;
     }
@@ -139,14 +165,7 @@ internal sealed partial class NativeLyricsFlyout
             return new Choice(row, TrimLabel(title, titleFace, 13, 240),
                 TrimLabel(artist, textFace, 11, artistWidth), site, siteWidth);
         }).ToArray();
-        foreach (var key in playerIcons.Keys)
-        {
-            if (choices.Any(c => string.Equals(c.IconId, key, StringComparison.OrdinalIgnoreCase))) continue;
-            playerIcons.Remove(key, out var oldIcon);
-            oldIcon?.Dispose();
-        }
-        foreach (var choice in choices)
-            if (choice.IconId is { } id) LoadPlayerIcon(id);
+        RefreshPlayerIcons();
         sessions = players;
         chromeIndex = Array.FindIndex(choices, c => c.Row.Group) + 1;
         chromeCount = chromeIndex > 0 ? choices[chromeIndex - 1].Row.Count : 0;
@@ -220,6 +239,7 @@ internal sealed partial class NativeLyricsFlyout
     bool AdvancePicker(float dt)
     {
         if (!choosing && pickerTime == 0) return false;
+        if (choosing && choices.Length > 0 && playerIconSize != DesiredIconSize) RefreshPlayerIcons();
         // Avoid a one-frame empty panel on fast media enumeration.
         if (choosing && choices.Length == 0 && loadingPlayers && now - pickerRequested < .1) return true;
         pickerTime = Unit(pickerTime + (choosing ? 1 : -1) * dt / .26);
@@ -353,7 +373,16 @@ internal sealed partial class NativeLyricsFlyout
         {
             branded = true;
             ink.Color = Alpha(SKColors.White, alpha);
-            canvas.DrawBitmap(bitmap, SKRect.Create(statusX - 9, center - 9, 18, 18),
+            float scale = Scale * fit;
+            float size = playerIconSize / scale;
+            // Snap the resting icon to the physical pixel grid. Preserve
+            // subpixel movement during scrolling and opening transitions.
+            var origin = canvas.TotalMatrix.MapPoint(statusX - size / 2, center - size / 2);
+            float x = statusX - size / 2, y = center - size / 2;
+            if (down == 0) x += (MathF.Round(origin.X) - origin.X) / scale;
+            if (pickerTime == 1 && foldTime is 0 or 1 && playerScroll == firstPlayer)
+                y += (MathF.Round(origin.Y) - origin.Y) / scale;
+            canvas.DrawBitmap(bitmap, SKRect.Create(x, y, size, size),
                 new SKSamplingOptions(SKFilterMode.Linear), ink);
             statusX = right - (selected ? 26 : 0);
         }

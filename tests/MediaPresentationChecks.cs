@@ -375,6 +375,27 @@ internal static class MediaPresentationChecks
         Check(!SourceIcon.Matches("other", icon, 0x48E27B6DCCBCCC58UL), "Do not blacklist unrelated albums");
         foreach (var invalid in new[] { "", ".", "..", @"C:\Music\Player.exe", "https://example.com", "Chrome\0Other" })
             Check(SourceIcon.ReadBitmap(invalid) == null, "Player icons accept only local application IDs");
+        using (var logo = new SKBitmap(256, 256, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            logo.Erase(SKColors.Transparent);
+            using (var canvas = new SKCanvas(logo))
+            using (var paint = new SKPaint { Color = SKColors.Red })
+                canvas.DrawRect(0, 0, 128, 256, paint);
+            using var reduced = SourceIcon.ScalePlayerIcon(logo, 23)!;
+            Check(reduced.GetPixel(10, 11) == SKColors.Red && reduced.GetPixel(11, 11) == new SKColor(255, 0, 0, 128) &&
+                reduced.GetPixel(12, 11).Alpha == 0, "Fractional icon edge stays red at half coverage");
+            logo.Erase(SKColors.Transparent);
+            using (var canvas = new SKCanvas(logo))
+            using (var paint = new SKPaint { Color = SKColors.Blue })
+                for (int i = 0; i < 256; i += 2) canvas.DrawRect(i, 0, 1, 256, paint);
+            foreach (int side in new[] { 18, 23, 27, 32, 36 })
+            {
+                using var small = SourceIcon.ScalePlayerIcon(logo, side)!;
+                Check(small.Pixels.All(p => p.Blue == 255 && p.Alpha is >= 109 and <= 146),
+                    "Subpixel stripes average without aliasing or dark fringes");
+            }
+        }
+        Console.WriteLine("OK player icon area reduction, fractional coverage and alpha at 100-200% DPI");
         foreach (var (w,h) in new[] { (160,90), (90,160), (150,150), (1920,1080) })
         {
             using var raw = new SKBitmap(w,h);

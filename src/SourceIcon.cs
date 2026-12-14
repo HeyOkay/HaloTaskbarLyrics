@@ -56,14 +56,14 @@ internal static class SourceIcon
 
     static SKColor[]? ReadIcon(string source)
     {
-        using var bitmap = ReadBitmap(source, Side);
+        using var bitmap = ReadBitmap(source);
         return bitmap?.Pixels;
     }
 
     // IShellItemImageFactory::GetImage(SIIGBF_ICONONLY). Only resolve local
     // application IDs, never paths or URLs from a media session. Call on a
     // worker and transfer only the resized pixels, never the shell handles.
-    internal static unsafe SKBitmap? ReadBitmap(string source, int size = 40)
+    internal static unsafe SKBitmap? ReadBitmap(string source, int playerSize = 0)
     {
         if (source.Length is 0 or > 128 || source.AsSpan().ContainsAny("\\/:\0") || source is "." or "..") return null;
         Guid iid = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
@@ -73,7 +73,10 @@ internal static class SourceIcon
         {
             var table = *(nint**)factory;
             var getImage = (delegate* unmanaged[Stdcall]<nint, long, uint, nint*, int>)table[3];
-            if (getImage(factory, (64L << 32) | 64, 4, &bitmap) < 0 || bitmap == 0) return null;
+            // Preserve the artwork signature path; request the largest shell
+            // resource for display so thin details survive the final filter.
+            long side = playerSize > 0 ? 256 : 64;
+            if (getImage(factory, (side << 32) | side, 4, &bitmap) < 0 || bitmap == 0) return null;
             int* info = stackalloc int[10 + 256];
             new Span<int>(info, 266).Clear();
             info[0] = 40;
@@ -88,7 +91,8 @@ internal static class SourceIcon
                 info[3] = 0x200001;
                 info[4] = 0;
                 if (GetDIBits(dc, bitmap, 0, icon.Height, icon.GetPixels(), info, 0) != icon.Height) return null;
-                return icon.Resize(new SKImageInfo(size, size), new SKSamplingOptions(SKFilterMode.Linear));
+                if (playerSize > 0) return ScalePlayerIcon(icon, playerSize);
+                return icon.Resize(new SKImageInfo(Side, Side), new SKSamplingOptions(SKFilterMode.Linear));
             }
             finally { DeleteDC(dc); }
         }
@@ -97,6 +101,44 @@ internal static class SourceIcon
             if (bitmap != 0) DeleteObject(bitmap);
             Marshal.Release(factory);
         }
+    }
+
+    // Integrate each destination pixel over the original premultiplied BGRA.
+    // Coordinates in 1/size units give exact fractional weights even at 125%.
+    internal static unsafe SKBitmap? ScalePlayerIcon(SKBitmap icon, int size)
+    {
+        int w = icon.Width, h = icon.Height;
+        if (w is < 1 or > 256 || h is < 1 or > 256 || size is < 1 or > 256 ||
+            icon.ColorType != SKColorType.Bgra8888 || icon.AlphaType != SKAlphaType.Premul) return null;
+        var target = new SKImageInfo(size, size, SKColorType.Bgra8888, SKAlphaType.Premul);
+        if (size >= Math.Min(w, h)) return icon.Resize(target, new SKSamplingOptions(SKCubicResampler.Mitchell));
+        var result = new SKBitmap(target);
+        byte* src = (byte*)icon.GetPixels(), dst = (byte*)result.GetPixels();
+        int area = w * h;
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            int left = x * w, top = y * h, right = left + w, bottom = top + h;
+            int b = 0, g = 0, r = 0, a = 0;
+            for (int j = top / size; j * size < bottom; j++)
+            {
+                int dy = Math.Min(bottom, (j + 1) * size) - Math.Max(top, j * size);
+                for (int i = left / size; i * size < right; i++)
+                {
+                    int dx = Math.Min(right, (i + 1) * size) - Math.Max(left, i * size);
+                    int weight = dx * dy;
+                    byte* pixel = src + j * icon.RowBytes + i * 4;
+                    b += pixel[0] * weight; g += pixel[1] * weight;
+                    r += pixel[2] * weight; a += pixel[3] * weight;
+                }
+            }
+            byte* output = dst + y * result.RowBytes + x * 4;
+            output[0] = (byte)((b + area / 2) / area);
+            output[1] = (byte)((g + area / 2) / area);
+            output[2] = (byte)((r + area / 2) / area);
+            output[3] = (byte)((a + area / 2) / area);
+        }
+        return result;
     }
 
     [DllImport("shell32", CharSet = CharSet.Unicode, ExactSpelling = true)]
