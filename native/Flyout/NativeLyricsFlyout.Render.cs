@@ -144,8 +144,12 @@ internal sealed partial class NativeLyricsFlyout
     {
         if (player.Length == 0) return;
         float iconWidth = Measure(Speaker, icons, SpeakerSize);
-        player = TrimLabel(player, textFace, PlayerSize, 244 - SpeakerGap - iconWidth);
+        var fullArtist = track?.Artist.Trim() ?? "";
+        float reserve = fullArtist.Length == 0 ? 0 : Math.Min(96, Measure(fullArtist, textFace, 12)) + 12;
+        player = TrimLabel(player, textFace, PlayerSize, SourceRight - 66 - reserve - SpeakerGap - iconWidth - 16);
         speakerX = Measure(player, textFace, PlayerSize) + SpeakerGap;
+        sourceLeft = SourceRight - speakerX - iconWidth - 16;
+        artist = TrimLabel(fullArtist, textFace, 12, sourceLeft - 66 - 12);
 
         // The text and icon fonts have different ascenders. Use the same
         // x-height/cap-height centre as the widget and the actual speaker ink.
@@ -162,20 +166,15 @@ internal sealed partial class NativeLyricsFlyout
     void DrawPlayer(SKCanvas canvas)
     {
         float opacity = MathF.Sin(Unit((now - trackSince) / .35) * MathF.PI / 2);
-        // Centre the available rows on the 44 DIP cover without moving the
-        // seek bar, share button or their hit targets.
-        bool threeRows = artist.Length != 0 && player.Length != 0;
-        const float centerY = 34, rowStep = 16;
-        float titleY = threeRows ? centerY - rowStep : artist.Length != 0 || player.Length != 0 ? 26 : centerY;
-        Label(canvas, title, titleFace, 13, 66, titleY, Alpha(foreground, opacity));
-        Label(canvas, artist, textFace, 12, 66, threeRows ? centerY : 43, Alpha(muted, opacity));
+        Label(canvas, title, titleFace, 13, 66, 26, Alpha(foreground, opacity));
+        Label(canvas, artist, textFace, 12, 66, SourceY, Alpha(muted, opacity));
         if (player.Length != 0)
         {
             float sourceY = SourceY;
             var sourceColor = Alpha(hover == Target.Source || host.Media.Manual || choosing ? accent : muted, opacity);
-            Label(canvas, player, textFace, PlayerSize, 66, sourceY, sourceColor);
-            Label(canvas, Speaker, icons, SpeakerSize, 66 + speakerX, sourceY + speakerY, sourceColor);
-            Label(canvas, choosing ? "\uE70D" : "\uE70E", icons, 9, 66 + speakerX + 23, sourceY, sourceColor, true);
+            Label(canvas, player, textFace, PlayerSize, sourceLeft, sourceY, sourceColor);
+            Label(canvas, Speaker, icons, SpeakerSize, sourceLeft + speakerX, sourceY + speakerY, sourceColor);
+            Label(canvas, choosing ? "\uE70D" : "\uE70E", icons, 9, SourceRight - 5, sourceY, sourceColor, true);
         }
         if (Timeline)
         {
@@ -296,7 +295,7 @@ internal sealed partial class NativeLyricsFlyout
             tip?.Hide();
             return;
         }
-        var b = hover == Target.Source ? (Button: Target.Source, X: 66 + speakerX / 2, Y: SourceY) :
+        var b = hover == Target.Source ? (Button: Target.Source, X: (sourceLeft + SourceRight) / 2, Y: SourceY) :
             Buttons.First(b => b.Button == hover);
         var name = hover switch
         {

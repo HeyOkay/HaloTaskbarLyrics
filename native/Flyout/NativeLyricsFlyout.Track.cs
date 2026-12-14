@@ -6,7 +6,8 @@ namespace TaskbarLyrics;
 internal sealed partial class NativeLyricsFlyout
 {
     TrackInfo? track;
-    int coverRequest;
+    readonly CoverDissolve covers = new();
+    int coverRequest => covers.Request;
     CancellationTokenSource? videoLoad;
     void CancelVideo()
     {
@@ -14,8 +15,7 @@ internal sealed partial class NativeLyricsFlyout
         videoLoad?.Dispose();
         videoLoad = null;
     }
-    CoverArt? cover, formerCover;
-    double coverSince, trackSince, toastUntil;
+    double trackSince, toastUntil;
     string title = "", artist = "", player = "", toast = "";
 
     void UpdateTrack(bool opening)
@@ -30,28 +30,19 @@ internal sealed partial class NativeLyricsFlyout
         ResetPending();
         ReleasePress();
         title = TrimLabel(track?.Title ?? "", titleFace, 13, 262);
-        artist = TrimLabel(track?.Artist.Trim() ?? "", textFace, 12, 262);
         host.VideoPreview?.Observe();
         UpdateSource();
-        int request = ++coverRequest;
+        int request = covers.Begin();
         CancelVideo();
-        SetCover(null);
         if (track != null) LoadCover(request, track);
-    }
-
-    void SetCover(CoverArt? image)
-    {
-        formerCover?.Dispose();
-        formerCover = cover;
-        cover = image;
-        inputUntil = now + .5;
-        coverSince = expansion > 0 ? now : double.NegativeInfinity;
+        else covers.Finish(request, now);
     }
 
     async void LoadCover(int request, TrackInfo song)
     {
         string? own = null;
         bool triedFallback = false;
+        Task? fallback = null, preview = null;
         try
         {
             foreach (int delay in new[] { 0, 400, 1100, 2500 })
@@ -75,24 +66,34 @@ internal sealed partial class NativeLyricsFlyout
                     if (art.Rectangular && videoLoad == null && host.VideoPreview is { } video)
                     {
                         videoLoad = new();
-                        _ = FindVideo(video, art, videoLoad.Token);
+                        preview = FindVideo(video, art, videoLoad.Token);
                     }
                     else if (changed && !song.Video && !art.Rectangular && art.Width < DisplaySize())
-                        _ = FindLarger(art);
+                        fallback = FindLarger(art);
                 }
                 else if (song.YouTubeId != null && own == null && videoLoad == null && host.VideoPreview is { } direct)
                 {
                     videoLoad = new();
-                    _ = FindVideo(direct, null, videoLoad.Token);
+                    preview = FindVideo(direct, null, videoLoad.Token);
                 }
                 else if (delay != 0 && own == null && !triedFallback && host.ShowCaption)
                 {
                     triedFallback = true;
-                    _ = FindLarger(null);
+                    fallback = FindLarger(null);
                 }
             }
         }
         catch (Exception ex) { Diag.Write("Cover: " + ex.Message); }
+        finally
+        {
+            // The final SMTC miss is not a failure while a web cover is still decoding.
+            if (request == coverRequest)
+            {
+                if (preview != null) await preview;
+                if (fallback != null) await fallback;
+                covers.Finish(request, now);
+            }
+        }
 
         int DisplaySize() => (int)Math.Ceiling(Box * fit * (monitor.Dpi == 0 ? 1 : monitor.Dpi / 96f));
 
@@ -108,7 +109,7 @@ internal sealed partial class NativeLyricsFlyout
                 }
                 if (token.IsCancellationRequested || request != coverRequest || art?.Hash != own)
                     image.Dispose();
-                else SetCover(image);
+                else covers.Offer(request, image, now);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception ex) { Diag.Write("Video preview: " + ex.GetType().Name); }
@@ -137,7 +138,7 @@ internal sealed partial class NativeLyricsFlyout
             int target = DisplaySize();
             var image = await Task.Run(() => CoverArt.Decode(bytes, target));
             if (request != coverRequest || expected != own) { image?.Dispose(); return; }
-            if (image != null) SetCover(image);
+            if (image != null) covers.Offer(request, image, now);
         }
     }
 
@@ -151,10 +152,14 @@ internal sealed partial class NativeLyricsFlyout
         using var clip = new SKRoundRect(rect, radius, radius);
         canvas.Save();
         canvas.ClipRoundRect(clip, SKClipOperation.Intersect, true);
-        float reveal = expansion == 0 ? 1 : Unit((now - coverSince) / .45);
-        if (reveal < 1) Draw(formerCover, 1);
-        else if (formerCover != null) { formerCover.Dispose(); formerCover = null; }
-        Draw(cover, reveal);
+        float reveal = covers.Progress(now);
+        if (covers.Previous is { } from && covers.Current is { } to)
+            CoverDissolve.Blend(canvas, rect, expansion == 0, ink, from, to, reveal);
+        else
+        {
+            if (covers.Previous != null) Draw(covers.Previous, 1);
+            Draw(covers.Current, reveal);
+        }
         canvas.Restore();
 
         void Draw(CoverArt? image, float opacity)

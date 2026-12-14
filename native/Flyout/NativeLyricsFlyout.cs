@@ -99,7 +99,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         tip = null;
         ReleasePress();
         hover = default;
-        ++coverRequest;
+        covers.Begin();
         CancelVideo();
     }
 
@@ -117,9 +117,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         letters.Clear();
         lines = null;
         track = null;
-        cover?.Dispose();
-        formerCover?.Dispose();
-        cover = formerCover = null;
+        covers.Clear();
         coverProgress = expansion = boxHeight = thumb = knob = lyricAlpha = 0;
         holdUntil = toastUntil = inputUntil = 0;
         thumbHover = expanded = false;
@@ -200,7 +198,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         // cadence during a transition, scrub, hover or scroll return.
         bool moving = opening || host.Snapshot?.Playing == true || level > .001f ||
             pressed != Target.None || now < inputUntil || now < toastUntil + .1 ||
-            now < coverSince + .5 || now < trackSince + .4 || now < lineChanged + 1.3 ||
+            covers.Moving || now < trackSince + .4 || now < lineChanged + 1.3 ||
             now < wheelUntil + 1 || boxHeight != target || coverProgress != (expanded ? 1 : 0) ||
             lyricAlpha is > 0 and < 1;
         if (moving || now - lastPaint >= (host.Prefs.Glow ? .05 : .25))

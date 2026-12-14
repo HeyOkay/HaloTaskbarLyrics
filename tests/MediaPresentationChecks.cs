@@ -8,6 +8,64 @@ internal static class MediaPresentationChecks
         if (!success) throw new Exception(message);
     }
 
+    static void CheckDissolve()
+    {
+        static CoverArt Art(SKColor color, int height = 80)
+        {
+            using var raw = new SKBitmap(80, height);
+            raw.Erase(color);
+            using var data = raw.Encode(SKEncodedImageFormat.Png, 100);
+            return CoverArt.Decode(data.ToArray(), 445)!;
+        }
+        var covers = new CoverDissolve();
+        var red = Art(SKColors.Red);
+        var blue = Art(SKColors.Blue);
+        covers.Offer(covers.Begin(), red, 1);
+        int next = covers.Begin();
+        Check(covers.Current == red && !covers.Moving, "Keep the last cover while loading");
+        covers.Offer(next, blue, 5);
+        Check(covers.Previous == red && covers.Current == blue && covers.Progress(5) == 0,
+            "Dissolve starts only on decode");
+        using var paint = new SKPaint { IsAntialias = true };
+        using var wide = Art(SKColors.Blue, 36);
+        foreach (var size in new[] {55,445})
+        {
+            using var bitmap = new SKBitmap(size,size);
+            using var canvas = new SKCanvas(bitmap);
+            var area = SKRect.Create(size,size);
+            foreach (var target in new[]{blue,wide})
+            {
+                canvas.Clear(SKColors.Transparent);
+                CoverDissolve.Blend(canvas,area,size==55,paint,red,target,covers.Progress(5.16));
+                var middle = bitmap.GetPixel(size/2,size/2);
+                Check(middle.Alpha >= 254 && Math.Abs(middle.Red-128) <= 2 && Math.Abs(middle.Blue-128) <= 2 &&
+                    middle.Green == 0, "Opaque midpoint with no placeholder");
+                if (target == wide)
+                    Check(bitmap.GetPixel(3,3).Alpha is > 178 and < 192, "Wide art margins dissolve independently");
+            }
+        }
+        var queued = Art(SKColors.Green);
+        covers.Offer(next,queued,5.17);
+        int last = covers.Begin();
+        var stale = Art(SKColors.White);
+        covers.Offer(next,stale,5.18);
+        var final = Art(SKColors.Yellow);
+        covers.Offer(last,final,5.2);
+        covers.Finish(next,5.21);
+        Check(queued.Large.Handle == 0 && stale.Large.Handle == 0 &&
+            covers.Progress(5.33) == 0 && covers.Previous == blue && covers.Current == final,
+            "Superseded and out-of-order results discarded, transition continuous");
+        covers.Progress(6);
+        covers.Finish(last,6);
+        Check(!covers.Moving && covers.Current == final, "Late miss cannot hide a valid result");
+        int missing = covers.Begin();
+        covers.Finish(missing,7);
+        Check(covers.Previous == final && covers.Current == null && covers.Progress(7.5) == 1 &&
+            !covers.Moving && final.Large.Handle == 0, "Missing art dissolves to fallback after lookup");
+        covers.Clear();
+        Console.WriteLine("OK cover dissolve, delayed, rapid and missing art at 55/445px");
+    }
+
     static void CheckTrackChange()
     {
         var g = new SourceTransition();
@@ -72,6 +130,7 @@ internal static class MediaPresentationChecks
     internal static void Run()
     {
         CheckTrackChange();
+        CheckDissolve();
         CheckPlayers();
         CheckYouTube();
         foreach (var (url, name) in new[] {

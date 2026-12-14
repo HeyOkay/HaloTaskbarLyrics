@@ -12,7 +12,8 @@ internal sealed partial class NativeLyricsFlyout
     bool choosing, loadingPlayers, chromeOpen;
     double refreshPlayersAt;
     int playerVersion, firstPlayer, focusedPlayer = -1;
-    float SourceY => artist.Length != 0 ? 50 : 43;
+    const float SourceY = 43, SourceRight = 328;
+    float sourceLeft;
     float SourceHeight => 44 + PlayerStep * (1 + Math.Clamp(choices.Length, 1, VisiblePlayers));
 
     internal void ShowPlayers()
