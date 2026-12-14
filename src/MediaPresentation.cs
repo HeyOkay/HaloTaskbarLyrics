@@ -17,7 +17,7 @@ internal static class DisplayText
 
 internal static class MediaPresentation
 {
-    static readonly string[] Browsers = ["chrome", "msedge", "firefox", "opera", "vivaldi", "brave", "yandexbrowser"];
+    static readonly string[] Browsers = ["chrome", "msedge", "firefox", "opera", "vivaldi", "brave", "yandexbrowser", "yandex.browser"];
     static readonly string[] MusicTags = ["official music video", "official audio", "lyric video", "official visualizer", "видеоклип"];
 
     internal static bool Browser(string source) =>

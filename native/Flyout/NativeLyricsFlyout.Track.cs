@@ -20,15 +20,19 @@ internal sealed partial class NativeLyricsFlyout
 
     void UpdateTrack(bool opening)
     {
-        if (track == host.Track) return;
+        if (track == host.Track)
+        {
+            if (site != host.VideoPreview?.Site) UpdateSource();
+            return;
+        }
         track = host.Track;
         trackSince = opening ? double.NegativeInfinity : now;
         ResetPending();
         ReleasePress();
         title = TrimLabel(track?.Title ?? "", titleFace, 13, 262);
         artist = TrimLabel(track?.Artist.Trim() ?? "", textFace, 12, 262);
-        player = track == null ? "" : PlayerName(track.Source).Trim();
-        LayoutSource();
+        host.VideoPreview?.Observe();
+        UpdateSource();
         int request = ++coverRequest;
         CancelVideo();
         SetCover(null);
@@ -111,7 +115,7 @@ internal sealed partial class NativeLyricsFlyout
         {
             try
             {
-                var high = await CoverService.FindAsync(song);
+                var high = await CoverService.FindAsync(song, allowArchive: host.Prefs.ExtraCovers && host.AllowExtraLookup);
                 if (high == null || request != coverRequest || own != original?.Hash) return;
                 var candidate = await Task.Run(() => MediaWatcher.Inspect(high, song.Source));
                 if (candidate == null || request != coverRequest || own != original?.Hash) return;
@@ -173,7 +177,8 @@ internal sealed partial class NativeLyricsFlyout
     {
         if (track == null) return;
         bool ok = false;
-        try { ok = CopyLink(ShareLink(track)); }
+        try { ok = CopyLink(site?.VideoId is { } id ? $"https://www.youtube.com/watch?v={id}" :
+            ShareLink(site == null ? track : track with { Source = site.Name })); }
         catch (Exception ex) { Diag.Write("Share: " + ex.Message); }
         toast = L.S(ok ? "linkCopied" : "copyFailed");
         toastUntil = now + 2.05;
@@ -211,11 +216,43 @@ internal sealed partial class NativeLyricsFlyout
     [DllImport("user32")] static extern bool EmptyClipboard();
     [DllImport("user32")] static extern nint SetClipboardData(uint format, nint handle);
     [DllImport("user32")] static extern bool CloseClipboard();
-    static string PlayerName(string id)
+    MediaSite? site;
+    void UpdateSource()
+    {
+        site = host.VideoPreview?.Site;
+        player = track == null ? L.S("choosePlayer") : site == null ? PlayerName(track.Source).Trim() :
+            $"{SiteName(site)} · {PlayerName(track.Source)}";
+        if (player.Length == 0) player = L.S("choosePlayer");
+        LayoutSource();
+    }
+
+    static string SiteName(MediaSite s) => (L.Lang, s.Name) switch
+    {
+        ("ru", "Yandex Music") => "Яндекс Музыка",
+        ("ru", "VK Music") => "VK Музыка",
+        ("ru", "VK Video") => "VK Видео",
+        _ => s.Name
+    };
+
+    internal static string PlayerName(string id)
     {
         var s = id.ToLowerInvariant();
         if (s.Contains("spotify")) return "Spotify";
+        if (s.Contains("yandexbrowser") || s.Contains("yandex.browser")) return L.Lang == "ru" ? "Яндекс Браузер" : "Yandex Browser";
         if (s.Contains("yandex")) return L.Lang == "ru" ? "Яндекс Музыка" : "Yandex Music";
+        if (s.Contains("vkmusic")) return L.Lang == "ru" ? "VK Музыка" : "VK Music";
+        if (s.Contains("amazonmusic")) return "Amazon Music";
+        if (s.Contains("musicbee")) return "MusicBee";
+        if (s.Contains("potplayer")) return "PotPlayer";
+        if (s.Contains("mpc-hc")) return "MPC-HC";
+        if (s.Contains("mpc-be")) return "MPC-BE";
+        if (s.Contains("mpv")) return "mpv";
+        if (s.Contains("qobuz")) return "Qobuz";
+        if (s.Contains("soundcloud")) return "SoundCloud";
+        if (s.Contains("plexamp")) return "Plexamp";
+        if (s.Contains("telegram")) return "Telegram";
+        if (s.Contains("discord")) return "Discord";
+        if (s.Contains("wmpnscfg") || s.Contains("wmplayer")) return "Windows Media Player";
         if (s.Contains("zunemusic") || s.Contains("mediaplayer")) return "Media Player";
         if (s.Contains("applemusic")) return "Apple Music";
         if (s.Contains("msedge")) return "Edge";
@@ -251,7 +288,9 @@ internal sealed partial class NativeLyricsFlyout
         var s = t.Source.ToLowerInvariant();
         if (s.Contains("spotify")) return $"https://open.spotify.com/search/{q}";
         if (s.Contains("yandex")) return $"https://music.yandex.ru/search?text={q}";
-        if (s.Contains("applemusic") || s.Contains("itunes")) return $"https://music.apple.com/search?term={q}";
+        if (s.Contains("applemusic") || s.Contains("apple music") || s.Contains("itunes")) return $"https://music.apple.com/search?term={q}";
+        if (s.Contains("soundcloud")) return $"https://soundcloud.com/search/sounds?q={q}";
+        if (s.Contains("youtube music")) return $"https://music.youtube.com/search?q={q}";
         if (s.Contains("deezer")) return $"https://www.deezer.com/search/{q}";
         if (s.Contains("tidal")) return $"https://tidal.com/search?q={q}";
         return $"https://www.youtube.com/results?search_query={q}";

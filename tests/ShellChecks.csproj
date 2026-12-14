@@ -22,6 +22,7 @@
     <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />
     <Compile Include="../src/LrcParser.cs" />
+    <Compile Include="../src/ArchiveArtwork.cs;../src/LocalLyrics.cs;../src/TimedLyrics.cs;../src/TrackNormalizer.cs;../native/PlainLyrics.cs" />
     <Compile Include="../src/MediaWatcher.cs;../src/MediaPresentation.cs;../src/SourceIcon.cs" />
     <Compile Include="../native/Flyout/CoverArt.cs" />
     <Compile Include="../native/YouTubeTab.cs;../native/Flyout/YouTubePreview.cs" />

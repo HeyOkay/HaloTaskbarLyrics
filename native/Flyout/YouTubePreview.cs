@@ -13,11 +13,12 @@ internal sealed class YouTubePreview(TrackInfo track)
         UseCookies = false
     }) { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 2 * 1024 * 1024 });
 
-    Task<string?>? tab;
+    Task<MediaSite?>? tab;
     long nextRead;
     byte[]? cached;
     string? verifiedHash;
-    internal bool HasId => tab is { IsCompletedSuccessfully: true, Result: not null };
+    internal MediaSite? Site => tab is { IsCompletedSuccessfully: true } ? tab.Result : null;
+    internal bool HasId => Site?.VideoId != null;
 
     internal static bool Eligible(TrackInfo song, MediaWatcher.CoverImage art) =>
         art.Rectangular && art.Width is > 0 and < 1024 && art.Height is > 0 and < 1024 &&
@@ -27,7 +28,7 @@ internal sealed class YouTubePreview(TrackInfo track)
     // before opening the player, this session still has the matching ID.
     internal void Observe()
     {
-        if (tab is { IsCompleted: false } || HasId || Environment.TickCount64 < nextRead) return;
+        if (tab is { IsCompleted: false } || Site != null || Environment.TickCount64 < nextRead) return;
         nextRead = Environment.TickCount64 + 1000;
         tab = Task.Run(() => YouTubeTab.Find(track));
     }
@@ -36,7 +37,7 @@ internal sealed class YouTubePreview(TrackInfo track)
     {
         if (!Eligible(track, art)) return null;
         Observe();
-        if (tab == null || await tab.WaitAsync(token) is not string id) return null;
+        if (tab == null || (await tab.WaitAsync(token))?.VideoId is not string id) return null;
         if (cached is { } hit && verifiedHash == art.Hash)
             return await Task.Run(() => CoverArt.Decode(hit, target, art.Width > 1.7 * art.Height), token);
 

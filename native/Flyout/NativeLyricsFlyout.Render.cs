@@ -144,7 +144,7 @@ internal sealed partial class NativeLyricsFlyout
     {
         if (player.Length == 0) return;
         float iconWidth = Measure(Speaker, icons, SpeakerSize);
-        player = TrimLabel(player, textFace, PlayerSize, 262 - SpeakerGap - iconWidth);
+        player = TrimLabel(player, textFace, PlayerSize, 244 - SpeakerGap - iconWidth);
         speakerX = Measure(player, textFace, PlayerSize) + SpeakerGap;
 
         // The text and icon fonts have different ascenders. Use the same
@@ -171,10 +171,11 @@ internal sealed partial class NativeLyricsFlyout
         Label(canvas, artist, textFace, 12, 66, threeRows ? centerY : 43, Alpha(muted, opacity));
         if (player.Length != 0)
         {
-            float sourceY = threeRows ? centerY + rowStep : 43;
-            var sourceColor = Alpha(muted, opacity);
+            float sourceY = SourceY;
+            var sourceColor = Alpha(hover == Target.Source || host.Media.Manual || choosing ? accent : muted, opacity);
             Label(canvas, player, textFace, PlayerSize, 66, sourceY, sourceColor);
             Label(canvas, Speaker, icons, SpeakerSize, 66 + speakerX, sourceY + speakerY, sourceColor);
+            Label(canvas, choosing ? "\uE70D" : "\uE70E", icons, 9, 66 + speakerX + 23, sourceY, sourceColor, true);
         }
         if (Timeline)
         {
@@ -289,14 +290,17 @@ internal sealed partial class NativeLyricsFlyout
 
     void UpdateTip()
     {
-        if (hover is < Target.Share or > Target.Repeat or Target.Progress || pressed != Target.None || now - hoverSince < .55)
+        if ((hover != Target.Source && hover is < Target.Share or > Target.Repeat or Target.Progress) ||
+            pressed != Target.None || now - hoverSince < .55)
         {
             tip?.Hide();
             return;
         }
-        var b = Buttons.First(b => b.Button == hover);
+        var b = hover == Target.Source ? (Button: Target.Source, X: 66 + speakerX / 2, Y: SourceY) :
+            Buttons.First(b => b.Button == hover);
         var name = hover switch
         {
+            Target.Source => "choosePlayer",
             Target.Share => "share", Target.Shuffle => "shuffle", Target.Previous => "previous",
             Target.Play => Playing ? "pause" : "play", Target.Next => "next",
             _ => Repeat switch { RepeatMode.List => "repeatAll", RepeatMode.Track => "repeatOne", _ => "repeatOff" }

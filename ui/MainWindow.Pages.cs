@@ -136,7 +136,14 @@ public sealed partial class MainWindow
                 break;
             case "lyrics":
                 ActionCard("reload", "refresh-cw", Local("Reload", "Обновить"));
-                ActionCard("openLrc", "folder-open", Local("Open", "Открыть"));
+                ActionCard("openLrc", "folder-open", Local("Open", "Открыть"), description: "LRC, SRT, WebVTT, TTML, TXT");
+                Section(Local("Additional sources", "Дополнительные источники"));
+                Toggle("extraLyrics", "headphones", Local(
+                    "Send artist and song title for a plain text fallback.",
+                    "Передавать исполнителя и название песни для поиска текста без синхронизации."));
+                Toggle("extraCovers", "palette", Local(
+                    "Send artist and song title to MusicBrainz to find missing album art.",
+                    "Передавать исполнителя и название песни в MusicBrainz для поиска обложек."));
                 Section(Local("Lyrics panel", "Панель с текстом"));
                 Stepper("flyoutReturn", "watch", Local("Return to the current line", "Возврат к текущей строке"),
                     Local("Delay after scrolling through the lyrics.", "Задержка после прокрутки текста."));
@@ -211,7 +218,7 @@ public sealed partial class MainWindow
         return button;
     }
 
-    void ActionCard(string id, string icon, string caption, string? title = null)
+    void ActionCard(string id, string icon, string caption, string? title = null, string? description = null)
     {
         if (!state.Items.TryGetValue(id, out var item)) return;
         var button = Pill(caption);
@@ -221,7 +228,7 @@ public sealed partial class MainWindow
         else
 #endif
             button.Click += (_, _) => send(new(id));
-        Card(title ?? item.Title, icon, button);
+        Card(title ?? item.Title, icon, button, description);
     }
 
     void Toggle(string id, string icon, string? description = null, string? enabledBy = null)

@@ -23,7 +23,7 @@ internal static class App
 
 internal sealed partial class NativeHost : IDisposable
 {
-    static readonly string[] Commands = ["--rescue","--settings","--flyout","--menu","--exit","--rebind"];
+    static readonly string[] Commands = ["--rescue","--settings","--flyout","--menu","--exit","--rebind","--players"];
     static string SignalName(int index) => "HaloTaskbarLyrics." + (index == 0 ? "Rescue" : Commands[index][2..]);
     readonly Win32Loop loop;
     readonly NativeAnimationClock clock;
@@ -44,9 +44,14 @@ internal sealed partial class NativeHost : IDisposable
     internal TrackInfo? Track { get; private set; }
     internal bool ShowCaption { get; private set; }
     internal YouTubePreview? VideoPreview { get; private set; }
+    internal bool AllowExtraLookup => Track is { Video: false } song && rectangularArt != true &&
+        !string.IsNullOrWhiteSpace(song.Artist) && (!MediaPresentation.Browser(song.Source) ||
+            (VideoPreview?.Site?.Music ?? (rectangularArt == false && !string.IsNullOrWhiteSpace(song.Album))));
     bool? rectangularArt;
     bool lyricsFound;
     internal List<LyricLine>? Lines { get; private set; }
+    internal List<LyricLine>? ReadingLines { get; private set; }
+    internal List<LyricLine>? CardLines => Lines ?? ReadingLines;
     internal string? LyricStatus { get; private set; }
     internal TimeSpan Position => Snapshot is { } s ? s.Position + (s.Playing ? sincePoll.Elapsed * s.Rate : TimeSpan.Zero) : TimeSpan.Zero;
     internal TimeSpan TrackOffset => key == null ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Prefs.TrackOffsets.GetValueOrDefault(key));
@@ -59,7 +64,7 @@ internal sealed partial class NativeHost : IDisposable
     internal (double Level,double Attack,double Glow) FlyoutPulse => widget.FlyoutPulse;
     internal void RefreshMediaSoon() { nextMedia=0; Wake(); }
     internal void RefreshWidget() { widget.Refresh(); Wake(); }
-    bool openAfterPoll;
+    int openAfterPoll;
 
     NativeHost(Win32Loop loop)
     {
@@ -127,15 +132,18 @@ internal sealed partial class NativeHost : IDisposable
         try
         {
             if(!started) { await Media.StartAsync(); started=true; }
+            int selection = Media.SelectionVersion;
             var next=await Media.PollAsync();
-            if(App.Exiting) return;
+            if(App.Exiting || selection != Media.SelectionVersion) return;
+            meter.SelectSource(next?.Track.Source, Media.Manual);
+            if (VideoPreview?.Site != null && !ShowCaption) UpdateCaption();
             if (next?.Playing != Snapshot?.Playing) Wake();
             Snapshot=next;
             sincePoll.Restart();
             if(next?.Track.Key != key)
             {
                 Track=next?.Track;
-                VideoPreview = null;
+                ObserveBrowser();
                 key=Track?.Key;
                 rectangularArt = null;
                 lyricsFound = false;
@@ -145,26 +153,33 @@ internal sealed partial class NativeHost : IDisposable
                 if (Track!=null) _=RememberCoverAsync(Track);
             }
             else if (next != null && (Track?.Source != next.Track.Source || Track?.Video != next.Track.Video ||
-                Track?.Album != next.Track.Album))
+                Track?.Album != next.Track.Album || Track?.SessionVersion != next.Track.SessionVersion))
             {
                 // The same song can move between players without changing
                 // the lyric key. Refresh its source without losing sync.
                 Track = next.Track;
-                VideoPreview = null;
+                ObserveBrowser();
                 rectangularArt = null;
                 UpdateCaption();
                 Wake();
                 _ = RememberCoverAsync(Track);
             }
-            if (openAfterPoll) { openAfterPoll=false; ToggleFlyout(); }
+            if (openAfterPoll != 0) { int command = openAfterPoll; openAfterPoll = 0; Command(command); }
         }
         catch(Exception ex) { Diag.Write("Media: "+ex.Message); }
         finally { polling=false; }
     }
 
+    void ObserveBrowser()
+    {
+        VideoPreview = Track != null && MediaPresentation.Browser(Track.Source) ? new(Track) : null;
+        VideoPreview?.Observe();
+    }
+
     void UpdateCaption()
     {
-        bool show = Track != null && MediaPresentation.ShowCaption(Track, lyricsFound, rectangularArt);
+        bool show = Track != null && (VideoPreview?.Site?.Music == true ||
+            MediaPresentation.ShowCaption(Track, lyricsFound, rectangularArt));
         if (ShowCaption == show) return;
         ShowCaption = show;
         Wake();
@@ -176,8 +191,7 @@ internal sealed partial class NativeHost : IDisposable
         if (!ReferenceEquals(track, Track) || App.Exiting) return null;
         if (image != null)
         {
-            if (YouTubePreview.Eligible(track, image))
-                (VideoPreview ??= new(track)).Observe();
+            VideoPreview?.Observe();
             rectangularArt = image.Rectangular;
             UpdateCaption();
         }
@@ -208,6 +222,7 @@ internal sealed partial class NativeHost : IDisposable
         fetch?.Dispose();
         fetch=null;
         Lines=null;
+        ReadingLines=null;
         LyricStatus=Track == null ? null : "searching";
         if(Track==null) return;
         fetch=new();
@@ -218,12 +233,21 @@ internal sealed partial class NativeHost : IDisposable
     {
         try
         {
-            var value=await lyrics.GetAsync(track,force,cancel);
+            LyricsResult? value;
+            try { value=await lyrics.GetAsync(track,force,cancel); }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException &&
+                !cancel.IsCancellationRequested && Prefs.ExtraLyrics && AllowExtraLookup) { value = null; }
+            if(cancel.IsCancellationRequested || App.Exiting) return;
+            if (value == null && Prefs.ExtraLyrics && AllowExtraLookup &&
+                await PlainLyrics.FindAsync(track, cancel) is { Length: > 0 } text)
+                value = new(null, text, false, "lyrics.ovh");
             if(cancel.IsCancellationRequested || App.Exiting) return;
             lyricsFound = value != null;
             UpdateCaption();
             if(value is { Instrumental:false, Synced:{ Length: >0 } timed } && LrcParser.Parse(timed) is { Count: >0 } lines)
                 Lines=lines;
+            if (Lines == null && value is { Instrumental: false })
+                ReadingLines = PlainLyrics.Rows(value.Plain);
             LyricStatus=Lines!=null ? null : value==null ? "notFound" : value.Instrumental ? "instrumental" : "untimed";
             Diag.Write($"Native lyrics: {Lines?.Count??0} timed rows");
             Wake();
@@ -302,6 +326,10 @@ internal sealed partial class NativeHost : IDisposable
             case 3: ToggleMenu(); break;
             case 4: Quit(); break;
             case 5: Rebind(); break;
+            case 6:
+                if (!flyout.IsOpen) ToggleFlyout();
+                if (flyout.IsOpen) flyout.ShowPlayers();
+                break;
         }
     }
 
@@ -348,7 +376,7 @@ internal sealed partial class NativeHost : IDisposable
                 var listeners=signals.Select((s,i)=>ThreadPool.RegisterWaitForSingleObject(s,(_,_)=>host.Post(()=>host.Command(i)),null,Timeout.Infinite,false)).ToArray();
                 try
                 {
-                    if(command==2 && host.polling) host.openAfterPoll=true;
+                    if(command is 2 or 6 && host.polling) host.openAfterPoll=command;
                     else if(command>=0 && command!=5) host.Command(command);
                     loop.Run();
                 }

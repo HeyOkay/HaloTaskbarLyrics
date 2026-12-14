@@ -21,6 +21,7 @@ internal sealed partial class NativeLyricsFlyout
 
     readonly List<Row> rows = [];
     List<LyricLine>? lines;
+    bool reading;
     SKTypeface lyricsFace = null!;
     (string? Name, bool Bold) font;
     float leading, baseline, lyricAlpha, listY = float.NaN, followY, thumb, thumbGrab, fill;
@@ -71,7 +72,8 @@ internal sealed partial class NativeLyricsFlyout
         using var metrics = new SKFont(lyricsFace, TextSize);
         leading = Math.Max(TextSize, metrics.Spacing);
         baseline = -(metrics.Metrics.Ascent + metrics.Metrics.Descent + metrics.Metrics.Leading) / 2;
-        lines = host.Lines;
+        lines = host.CardLines;
+        reading = lines != null && lines == host.ReadingLines;
         rows.Clear();
         playingLine = seekLine = -1;
         wheelTarget = null;
@@ -104,7 +106,8 @@ internal sealed partial class NativeLyricsFlyout
             top += height;
         }
         if (rows.Count > 0)
-            scroll = new(Box, top, rows[^1].Center - rows[Math.Min(2, rows.Count - 1)].Center);
+            scroll = new(Box, top, reading ? Math.Max(0, top - Box + 12) :
+                rows[^1].Center - rows[Math.Min(2, rows.Count - 1)].Center);
     }
 
     int RowAt(float y)
@@ -121,17 +124,26 @@ internal sealed partial class NativeLyricsFlyout
 
     bool UpdateLyrics(float dt, bool opening)
     {
-        bool swap = !ReferenceEquals(lines, host.Lines);
+        bool swap = !ReferenceEquals(lines, host.CardLines);
         if (opening || font != (host.Prefs.FontFamily, host.Prefs.Bold) ||
             swap && (rows.Count == 0 || lyricAlpha < .02f))
         {
             BuildRows();
             swap = false;
         }
-        bool has = rows.Count > 0 && host.Snapshot?.HasTimeline == true;
+        bool has = rows.Count > 0 && (reading || host.Snapshot?.HasTimeline == true);
         float targetAlpha = has && !swap ? 1 : 0;
         lyricAlpha = opening ? targetAlpha : Ease(lyricAlpha, targetAlpha, dt, .09f);
         if (!has || swap) return swap;
+
+        if (reading)
+        {
+            followY = 0;
+            listY = float.IsNaN(listY) ? 0 : Ease(listY, wheelTarget ?? 0, dt, .06f);
+            bool show = scroll.Enabled && expansion == 0 && (Scrolling || thumbHover || now < wheelUntil);
+            thumb = Ease(thumb, show ? InkOpacity(Scrolling || thumbHover) : 0, dt, .1f);
+            return true;
+        }
 
         // The text and the player use the same optimistic seek position,
         // including clicks on the timeline while browsing a different verse.
@@ -191,6 +203,13 @@ internal sealed partial class NativeLyricsFlyout
 
     protected override void OnMouseWheel(int delta)
     {
+        if (choosing)
+        {
+            firstPlayer = Math.Clamp(firstPlayer - Math.Sign(delta), 0, Math.Max(0, choices.Length - VisiblePlayers));
+            focusedPlayer = -1;
+            inputUntil = now + .3;
+            return;
+        }
         if (!IsOpen || delta == 0 || !CanScroll || Scrolling || Dragging) return;
         if (!NativeSurfaceInterop.GetCursorPos(out var p)) return;
         var origin = FramePosition;
@@ -212,6 +231,7 @@ internal sealed partial class NativeLyricsFlyout
         canvas.ClipRect(bounds);
         canvas.SaveLayer();
         float top = Unit(-listY / 64f);
+        float bottom = reading ? Unit((scroll.Range + listY) / 64f) : 1;
         for (int i = RowAt(-listY - 12); i < rows.Count; i++)
         {
             Row row = rows[i];
@@ -223,7 +243,7 @@ internal sealed partial class NativeLyricsFlyout
             float shrink = t < .5f ? 4 * t * t * t : 1 - 4 * MathF.Pow(1 - t, 3);
             float size = current ? 1 - (1 - NormalScale) * MathF.Pow(1 - Unit(age / .42), 3)
                 : 1 - (1 - NormalScale) * shrink;
-            float blur = Math.Max(Unit(1 - y / 56) * top, Unit(1 - (boxHeight - y) / 56)) * 8 / 3;
+            float blur = Math.Max(Unit(1 - y / 56) * top, Unit(1 - (boxHeight - y) / 56) * bottom) * 8 / 3;
             blur = Math.Max(blur, 10 * expansion / 3);
             if (!current && age < .3f) blur = Math.Max(blur, 5f / 3 * MathF.Pow(MathF.Sin(MathF.PI * t), 2));
             float faded = current ? row.Fade : age >= 4.5f ? 1 :
@@ -241,7 +261,7 @@ internal sealed partial class NativeLyricsFlyout
                 }
                 float progress = current ? Unit((fill * row.Width - part.Start) / Math.Max(1, part.Width)) : 1;
                 float fade = Unit((faded * row.Width - part.Start) / Math.Max(1, part.Width));
-                DrawPart(canvas, part, lineY, current, age, progress, fade, row.Opacity, blur, row);
+                DrawPart(canvas, part, lineY, current, age, progress, fade, reading ? .88f : row.Opacity, blur, row);
                 lineY += leading;
             }
             canvas.Restore();
@@ -250,7 +270,7 @@ internal sealed partial class NativeLyricsFlyout
         // Apply the fade to the assembled viewport, including the halo.
         float edge = Math.Min(.5f, 64 / boxHeight);
         using var mask = SKShader.CreateLinearGradient(new(0, 0), new(0, boxHeight),
-            [Alpha(SKColors.Black, 1 - top), SKColors.Black, SKColors.Black, SKColors.Transparent],
+            [Alpha(SKColors.Black, 1 - top), SKColors.Black, SKColors.Black, Alpha(SKColors.Black, 1 - bottom)],
             [0, edge, 1 - edge, 1], SKShaderTileMode.Clamp);
         ink.Shader = mask;
         ink.Color = Alpha(SKColors.White, alpha);

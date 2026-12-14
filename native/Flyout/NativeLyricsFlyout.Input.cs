@@ -7,7 +7,7 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Scroll, Lyric }
+    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Scroll, Source, Player, Lyric }
     readonly (Target Button, float X, float Y)[] Buttons =
     [
         (Target.Share, 352, 34), (Target.Shuffle, 107, 110), (Target.Previous, 145, 110),
@@ -56,7 +56,7 @@ internal sealed partial class NativeLyricsFlyout
     bool Dragging => pressed == Target.Progress;
     bool Scrolling => pressed == Target.Scroll;
     bool CanScroll => scroll.Enabled && !expanded && expansion == 0 && boxHeight >= Box - 1 &&
-        lines == host.Lines && Timeline && !float.IsNaN(listY);
+        lines == host.CardLines && (reading || Timeline) && !float.IsNaN(listY);
     static double FractionAt(float x) => Math.Clamp((x - BarLeft) / (double)BarWidth, 0, 1);
     float InkOpacity(bool hot) => hot ? 1 : (float)GlyphGlow.RingInkOpacity(Light);
 
@@ -77,6 +77,13 @@ internal sealed partial class NativeLyricsFlyout
     {
         index = -1;
         if (!IsOpen) return Target.None;
+        if (player.Length > 0 && x >= 61 && x <= 66 + speakerX + 34 && Math.Abs(y - SourceY) <= 8)
+            return Target.Source;
+        if (choosing && y < 0)
+        {
+            index = PlayerAt(x, y);
+            return index >= 0 ? Target.Player : Target.None;
+        }
         if (CoverBounds.Contains(x, y)) return Target.Cover;
         if (CanScroll && x >= Pad + Box - 12 && x < Pad + Box + 3 && y >= -boxHeight && y < 0)
             return Target.Scroll;
@@ -98,7 +105,7 @@ internal sealed partial class NativeLyricsFlyout
     }
 
     protected override int CursorAt(float x, float y) =>
-        Scrolling || Dragging || Hit(x / fit, y / fit - playerY, out _) is Target.Cover or Target.Progress or Target.Lyric or Target.Scroll
+        Scrolling || Dragging || Hit(x / fit, y / fit - playerY, out _) is Target.Cover or Target.Progress or Target.Lyric or Target.Scroll or Target.Source or Target.Player
             ? 32649 : NativeSurfaceCursor.Arrow;
 
     protected override void OnMouseMove(float x, float y)
@@ -107,7 +114,12 @@ internal sealed partial class NativeLyricsFlyout
         y = y / fit - playerY;
         if (Scrolling) { DragScroll(y); return; }
         if (Dragging) { dragFraction = FractionAt(x); return; }
-        var hit = Hit(x, y, out _);
+        var hit = Hit(x, y, out int row);
+        if (choosing && focusedPlayer != row)
+        {
+            focusedPlayer = hit == Target.Player ? row : -1;
+            inputUntil = now + .3;
+        }
         thumbHover = hit == Target.Scroll;
         if (hit != hover) { hoverSince = now; inputUntil = now + .3; }
         hover = hit;
@@ -117,6 +129,7 @@ internal sealed partial class NativeLyricsFlyout
     {
         inputUntil = now + .3;
         thumbHover = false;
+        focusedPlayer = -1;
         hover = Target.None;
     }
 
@@ -158,7 +171,10 @@ internal sealed partial class NativeLyricsFlyout
         if (Hit(x / fit, y / fit - playerY, out var index) != before) return;
         switch (before)
         {
+            case Target.Source: TogglePlayers(); break;
+            case Target.Player when index == pressLine: SelectPlayer(index); break;
             case Target.Cover:
+                HidePlayers();
                 expanded = !expanded;
                 wheelTarget = null;
                 break;
@@ -190,6 +206,14 @@ internal sealed partial class NativeLyricsFlyout
     protected override void OnKeyDown(uint key)
     {
         if (!IsOpen) return;
+        if (key == 0x50) { TogglePlayers(); return; }
+        if (choosing)
+        {
+            if (key == 27) HidePlayers();
+            if (key == 38 || key == 40) MovePlayer(key == 38 ? -1 : 1);
+            if (key == 13) SelectPlayer(focusedPlayer);
+            return;
+        }
         if (key == 27) Close();
         if (key == 32 && Controls.CanPlayPause) PlayPause();
     }

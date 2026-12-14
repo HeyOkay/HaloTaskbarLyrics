@@ -19,8 +19,8 @@ next to a small ring that breathes with the music.
 
 - **Works with any player** that shows up in the Windows media controls: Spotify, Yandex Music,
   Apple Music, browsers (YouTube, SoundCloud, VK…), Windows Media Player and others.
-- **Lyrics** come from your own `.lrc` files in `Documents\Lyrics` first, then from
-  [LRCLIB](https://lrclib.net) — free, no account or API key.
+- **Lyrics** come from local LRC, SRT, WebVTT, TTML or TXT files in `Documents\Lyrics` first,
+  then from [LRCLIB](https://lrclib.net).
 - **Lives inside the taskbar**: starts at the left edge and adapts when icons appear or
   disappear, doesn't blink when you minimize windows, hides together with the taskbar in
   fullscreen games and videos.
@@ -73,7 +73,13 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
   size and weight. Saved animations and effects still apply with their controls hidden.
 - **Lyrics are late or early?** *Sync → Lyrics are late / early* — the offset is remembered per
   track.
-- **Your own lyrics:** put `Artist - Title.lrc` into `Documents\Lyrics` (subfolders are fine).
+- **Player selection.** Click the source next to the speaker or press `P` in the panel.
+  Select a player with the mouse or use the arrow keys and Enter. Esc closes the list.
+  Automatic selection resumes when the session closes or the widget restarts.
+  Run `HaloTaskbarLyrics.exe --players` to open the list directly.
+- **Local lyrics.** Save `Artist - Title.lrc` in `Documents\Lyrics` or a subfolder.
+  You can also use `.srt`, `.vtt`, `.ttml` or `.txt`. TTML uses line timing.
+  Scroll plain lyrics in the panel while the taskbar shows the song title.
 - **Updates.** The in-app check supports the legacy single-EXE releases.
   To update this preview, quit the application, extract the new ZIP to a fresh folder
   and launch from there. For portable use, copy `portable.flag` and `Profile` to the new
@@ -83,6 +89,22 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
   details and track names, but no lyrics.
 
 Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
+
+## Sources and privacy
+
+Windows media sessions (SMTC) supply metadata and playback controls. Automatic mode uses
+the default audio output mix. On supported Windows versions, manual selection tries to
+isolate a single matching player process. Ambiguous matches fall back to the shared mix.
+Tabs sharing an audio process also share the visualizer.
+
+The app checks the browser window title against the current track and reads the selected
+tab's address locally to identify the service. YouTube preview requests only use the video ID.
+If the address is unavailable or the image does not match, the Windows thumbnail stays in place.
+
+The default services are LRCLIB for lyrics and Deezer for artwork. Two optional sources in
+**Settings → Lyrics** start disabled. [lyrics.ovh](https://lyrics.ovh) receives artist and
+song title to look up plain lyrics. [MusicBrainz](https://musicbrainz.org) receives these fields
+and a duration range. [Cover Art Archive](https://coverartarchive.org) gets the release group ID.
 
 ## Build from source
 

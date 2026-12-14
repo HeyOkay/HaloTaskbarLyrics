@@ -55,7 +55,13 @@ public static class L
         ["themeDark"] = ("Dark", "Тёмная"),
         ["lyrics"] = ("Lyrics", "Тексты песен"),
         ["reload"] = ("Reload lyrics", "Перезагрузить текст"),
-        ["openLrc"] = ("Open my .lrc folder", "Открыть папку со своими .lrc"),
+        ["openLrc"] = ("My lyrics folder", "Мои тексты песен"),
+        ["choosePlayer"] = ("Choose a player", "Выбрать плеер"),
+        ["autoPlayer"] = ("Automatic", "Автоматически"),
+        ["emptyPlayers"] = ("No players available", "Нет доступных плееров"),
+        ["playerClosed"] = ("Player unavailable", "Плеер недоступен"),
+        ["extraLyrics"] = ("Look up missing lyrics on lyrics.ovh", "Искать недостающие тексты на lyrics.ovh"),
+        ["extraCovers"] = ("MusicBrainz and Cover Art Archive", "MusicBrainz и Cover Art Archive"),
         ["lock"] = ("Lock position", "Закрепить на месте"),
         ["ringPosition"] = ("Ring position", "Положение кольца"),
         ["dockLeft"] = ("Left edge", "По левому краю"),
@@ -107,7 +113,7 @@ public static class L
         ["netError"] = ("couldn't load lyrics (no internet?)", "не удалось загрузить текст (нет интернета?)"),
         ["noTimeline"] = ("the player doesn't report the playback position", "плеер не сообщает позицию воспроизведения"),
         ["source"] = ("Lyrics source: {0}", "Источник текста: {0}"),
-        ["localSource"] = ("your .lrc file", "ваш .lrc-файл"),
+        ["localSource"] = ("local file", "локальный файл"),
         ["offset"] = ("offset {0:+0.0;-0.0;0} s", "сдвиг {0:+0.0;-0.0;0} с"),
 
         // Font picker

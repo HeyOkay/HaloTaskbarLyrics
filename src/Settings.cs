@@ -72,6 +72,8 @@ public sealed class Settings
     public bool AutoUpdate { get; set; } = true;
     /// <summary>Журнал диагностики (diagnostics.log) — для разбора проблем, по умолчанию выключен.</summary>
     public bool Diagnostics { get; set; }
+    public bool ExtraLyrics { get; set; }
+    public bool ExtraCovers { get; set; }
     /// <summary>Папка со своими .lrc-файлами; null — Документы\Lyrics.</summary>
     public string? LyricsFolder { get; set; }
     /// <summary>Ручной сдвиг синхронизации по трекам, мс.</summary>

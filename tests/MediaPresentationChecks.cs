@@ -11,6 +11,18 @@ internal static class MediaPresentationChecks
     internal static void Run()
     {
         CheckYouTube();
+        foreach (var (url, name) in new[] {
+            ("https://music.yandex.ru/album/1", "Yandex Music"), ("vk.com/audio", "VK Music"),
+            ("https://open.spotify.com/track/1", "Spotify"), ("https://soundcloud.com/artist/song", "SoundCloud"),
+            ("https://music.youtube.com/watch?v=Abc-01_XyZ9", "YouTube Music"),
+            ("https://band.bandcamp.com/track/name", "Bandcamp") })
+            Check(MediaSite.Parse(url)?.Name == name, "Web source " + name);
+        Check(MediaSite.Parse("https://open.spotify.com.example.com/") == null &&
+            MediaSite.Parse("https://soundcloud.com@unrelated.org/") == null &&
+            MediaSite.Parse("https://example.net/?redirect=youtube.com") == null, "Unknown site fallback");
+        var plain = PlainLyrics.Rows(" one—two\r\n\n three ");
+        Check(plain is { Count: 2 } && plain[0].Text == "one-two" && plain[1].Text == "three" &&
+            PlainLyrics.Rows(" \n ") == null, "Plain lyrics in the reading view");
         var song = new TrackInfo("A–B", "C—D", "Album", TimeSpan.FromMinutes(3), "Chrome");
         Check(song.DisplayName == "A-B - C-D" && song.Title == "C—D" && song.Key.Contains('–'), "Raw metadata");
         var line = LrcParser.Parse("[00:05.5]Hej‑ho – <00:05.8>hey—hey−")[0];

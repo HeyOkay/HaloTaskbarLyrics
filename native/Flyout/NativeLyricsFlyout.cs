@@ -93,6 +93,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
 
     void StopInput()
     {
+        HidePlayers();
         dismissal?.Dispose();
         dismissal = null;
         tip?.Dispose();
@@ -192,7 +193,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         bool waiting = host.Track == null || host.LyricStatus == "searching" || host.Snapshot?.HasTimeline != true;
         if (showLyrics || opening && waiting) holdUntil = now + 3;
         else if (!waiting) holdUntil = 0;
-        float target = showLyrics || expanded || expansion > 0 || holdUntil > now ? Box : 0;
+        float target = choosing ? SourceHeight : showLyrics || expanded || expansion > 0 || holdUntil > now ? Box : 0;
         boxHeight = opening ? target : Ease(boxHeight, target, dt, .12f);
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
@@ -274,7 +275,8 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         canvas.Save();
         canvas.Scale(fit);
         canvas.Translate(0, playerY);
-        DrawLyrics(canvas);
+        if (choosing) DrawPlayers(canvas);
+        else DrawLyrics(canvas);
         DrawPlayer(canvas);
         DrawCover(canvas);
         DrawNotice(canvas);

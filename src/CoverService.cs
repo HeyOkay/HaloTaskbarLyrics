@@ -36,13 +36,40 @@ public static class CoverService
     }
 
     /// <summary>Картинка обложки или null (не нашлось, нет интернета).</summary>
-    public static async Task<byte[]?> FindAsync(TrackInfo t)
+    public static async Task<byte[]?> FindAsync(TrackInfo t, bool allowArchive = false)
     {
+        if (t.Video) return null;
         var n = TrackNormalizer.Clean(t.Artist, t.Title);
         var artist = n.MainArtist.Length > 0 ? n.MainArtist : n.Artist;
         var title = n.BaseTitle.Length > 0 ? n.BaseTitle : n.Title;
         if (title.Length == 0) return null;
 
+        var image = await FindDeezerAsync(t, artist, title);
+        if (image != null || !allowArchive || !ArchiveArtwork.Eligible(t)) return image;
+
+        // A Deezer miss says nothing about MusicBrainz. Separate versions of
+        // the same song should not share a cached release or a negative hit.
+        var key = Hash($"archive:{t.Key}\u001f{t.Album}\u001f{Math.Round(t.Duration.TotalSeconds)}");
+        var file = Path.Combine(Dir, key + ".jpg");
+        var miss = Path.Combine(Dir, key + ".none");
+        if (recent is { } hit && hit.Key == key) return hit.Bytes;
+        try
+        {
+            if (File.Exists(file)) return Remember(key, await File.ReadAllBytesAsync(file));
+            if (File.Exists(miss) && DateTime.UtcNow - File.GetLastWriteTimeUtc(miss) < MissTtl) return null;
+            var result = await ArchiveArtwork.FindAsync(t, n, $"HaloTaskbarLyrics/{Updater.Current} (+{Updater.ProjectUrl})");
+            if (!result.Completed) return null;
+            image = result.Image;
+            Directory.CreateDirectory(Dir);
+            if (image == null) await File.WriteAllTextAsync(miss, DateTimeOffset.UtcNow.ToString("O"));
+            else await File.WriteAllBytesAsync(file, image);
+        }
+        catch (Exception ex) { Diag.Write("Cover archive: " + ex.GetType().Name); }
+        return Remember(key, image);
+    }
+
+    static async Task<byte[]?> FindDeezerAsync(TrackInfo t, string artist, string title)
+    {
         var key = Hash(artist.ToLowerInvariant() + "\u001f" + title.ToLowerInvariant());
         if (recent is { } hit && hit.Key == key) return hit.Bytes;
 

@@ -1,5 +1,6 @@
 using Windows.Foundation;
 using Windows.Media.Control;
+using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 
 namespace TaskbarLyrics;
 
@@ -7,6 +8,7 @@ public sealed record TrackInfo(string Artist, string Title, string Album, TimeSp
 {
     public string Key => (Artist + "\u001f" + Title).ToLowerInvariant();
     public bool Video { get; init; }
+    internal int SessionVersion { get; init; }
     public string DisplayName => DisplayText.Hyphens(string.IsNullOrWhiteSpace(Artist) ? Title : $"{Artist} - {Title}");
 }
 
@@ -38,6 +40,39 @@ public sealed class MediaWatcher
     GlobalSystemMediaTransportControlsSession? _session; // сессия, которую показываем (для кнопок панели)
     string? _lastSource;
     string? _lastTitle;   // название трека последнего плеера — чтобы на паузе найти именно его вкладку
+    Session? _pinned;
+    int _sessionVersion;
+    internal int SelectionVersion { get; private set; }
+    internal bool Manual => _pinned != null;
+
+    internal sealed record Player(Session Session, string Source, string Title, bool Playing, bool Selected);
+
+    internal async Task<Player[]> PlayersAsync()
+    {
+        if (_mgr == null) return [];
+        var players = await Task.WhenAll(_mgr.GetSessions().Select(async s =>
+        {
+            try
+            {
+                var p = await s.TryGetMediaPropertiesAsync();
+                if (string.IsNullOrWhiteSpace(p?.Title)) return null;
+                bool playing = s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                return new Player(s, s.SourceAppUserModelId, DisplayText.Hyphens(p.Title.Trim()), playing,
+                    s.Equals(_pinned));
+            }
+            catch { return null; } // Closed between enumeration and lookup.
+        }));
+        return players.OfType<Player>().ToArray();
+    }
+
+    internal bool Select(Player? player)
+    {
+        var session = player?.Session;
+        if (session != null && _mgr?.GetSessions().Contains(session) != true) return false;
+        SelectionVersion++;
+        _pinned = session;
+        return true;
+    }
 
     public async Task StartAsync() =>
         _mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
@@ -45,13 +80,16 @@ public sealed class MediaWatcher
     public async Task<MediaSnapshot?> PollAsync()
     {
         if (_mgr == null) return null;
+        int selection = SelectionVersion;
         var s = await PickSessionAsync();
-        _session = s;
-        if (s == null) return null;
-        _lastSource = s.SourceAppUserModelId;
+        if (selection != SelectionVersion) return null;
+        if (s == null) { _session = null; return null; }
 
         var props = await s.TryGetMediaPropertiesAsync();
-        if (props == null || string.IsNullOrWhiteSpace(props.Title)) return null;
+        if (selection != SelectionVersion || props == null || string.IsNullOrWhiteSpace(props.Title)) return null;
+        if (!s.Equals(_session)) _sessionVersion++;
+        _session = s;
+        _lastSource = s.SourceAppUserModelId;
         _lastTitle = props.Title.Trim();
 
         var tl = s.GetTimelineProperties();
@@ -76,6 +114,7 @@ public sealed class MediaWatcher
         var artist = string.IsNullOrWhiteSpace(props.Artist) ? props.AlbumArtist ?? "" : props.Artist;
         var track = new TrackInfo(artist.Trim(), props.Title.Trim(), props.AlbumTitle ?? "", dur, s.SourceAppUserModelId)
         {
+            SessionVersion = _sessionVersion,
             Video = (props.PlaybackType ?? pb?.PlaybackType) == global::Windows.Media.MediaPlaybackType.Video
         };
         var c = pb?.Controls;
@@ -141,13 +180,13 @@ public sealed class MediaWatcher
     /// </summary>
     public async Task<CoverImage?> GetCoverAsync(TrackInfo t)
     {
-        if (_session?.SourceAppUserModelId != t.Source) return null;
+        if (_session?.SourceAppUserModelId != t.Source || _sessionVersion != t.SessionVersion) return null;
         var bytes = await GetThumbnailAsync(t.Title);
         if (bytes == null) return null;
         // Image decoding must not block flyout animation on the UI thread.
         // Keep ownership decisions on the caller's context after the await.
         var art = await Task.Run(() => Inspect(bytes, t.Source));
-        if (art == null) return null;
+        if (art == null || _sessionVersion != t.SessionVersion) return null;
         var size = $"{art.Width}x{art.Height}";
         string who = $"\"{t.Artist}\" — \"{t.Title}\"";
         if (art.Look is not ulong h)
@@ -296,6 +335,11 @@ public sealed class MediaWatcher
     async Task<GlobalSystemMediaTransportControlsSession?> PickSessionAsync()
     {
         var sessions = _mgr!.GetSessions();
+        if (_pinned != null)
+        {
+            if (sessions.Contains(_pinned)) return _pinned;
+            _pinned = null;
+        }
         static bool Playing(GlobalSystemMediaTransportControlsSession x) =>
             x.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
 
@@ -304,7 +348,7 @@ public sealed class MediaWatcher
         //    и трек с текстом прыгал туда-обратно каждые несколько секунд.
         // 1) текущая сессия Windows, если играет; 2) прошлый источник, если играет;
         // 3) любая играющая; 4) прошлый источник на паузе; 5) текущая
-        var same = _session == null ? null : sessions.FirstOrDefault(x => ReferenceEquals(x, _session));
+        var same = _session == null ? null : sessions.FirstOrDefault(x => x.Equals(_session));
         if (same != null && Playing(same)) return same;
         var cur = _mgr.GetCurrentSession();
         if (cur != null && Playing(cur)) return cur;

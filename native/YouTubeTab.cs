@@ -2,7 +2,47 @@ using System.Runtime.InteropServices;
 
 namespace TaskbarLyrics;
 
-// Read the address bar of a matching YouTube window without changing focus
+internal sealed record MediaSite(string Name, bool Music = true, string? VideoId = null)
+{
+    internal static MediaSite? Parse(string address)
+    {
+        if (address.Length is < 4 or > 8192) return null;
+        if (!address.Contains("://")) address = "https://" + address;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var u) || u.Scheme != "https" ||
+            u.UserInfo.Length != 0 || !u.IsDefaultPort) return null;
+        string host = u.IdnHost.ToLowerInvariant();
+        if (host.StartsWith("www.")) host = host[4..];
+        return host switch
+        {
+            "youtube.com" or "m.youtube.com" or "youtu.be" => new("YouTube", false, YouTubeTab.VideoId(address)),
+            "music.youtube.com" => new("YouTube Music", true, YouTubeTab.VideoId(address)),
+            "music.yandex.ru" or "music.yandex.com" or "music.yandex.kz" or "music.yandex.by" => new("Yandex Music"),
+            "music.apple.com" => new("Apple Music"),
+            "open.spotify.com" => new("Spotify"),
+            "music.vk.com" or "vkmusic.ru" => new("VK Music"),
+            "vk.com" or "vk.ru" or "m.vk.com" when u.AbsolutePath.StartsWith("/audio") || u.AbsolutePath.StartsWith("/music") => new("VK Music"),
+            "vk.com" or "vk.ru" or "m.vk.com" => new("VK", false),
+            "vkvideo.ru" => new("VK Video", false),
+            "soundcloud.com" or "m.soundcloud.com" => new("SoundCloud"),
+            "tidal.com" or "listen.tidal.com" => new("TIDAL"),
+            "deezer.com" => new("Deezer"),
+            "music.amazon.com" => new("Amazon Music"),
+            "music.mts.ru" or "mts-music.ru" => new("МТС Музыка"),
+            "zvuk.com" => new("Звук"),
+            "bandcamp.com" => new("Bandcamp"),
+            _ when host.EndsWith(".bandcamp.com", StringComparison.Ordinal) => new("Bandcamp"),
+            "play.qobuz.com" => new("Qobuz"),
+            "twitch.tv" => new("Twitch", false),
+            "rutube.ru" => new("RUTUBE", false),
+            "vimeo.com" => new("Vimeo", false),
+            "music.163.com" => new("NetEase Cloud Music"),
+            "music.qq.com" or "y.qq.com" => new("QQ Music"),
+            _ => null
+        };
+    }
+}
+
+// Read the address bar of a matching media window without changing focus
 // or selecting a tab. No browsing history, page content or browser profile.
 internal static unsafe class YouTubeTab
 {
@@ -37,7 +77,7 @@ internal static unsafe class YouTubeTab
             DisplayText.Hyphens(title.Trim()), StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static string? Find(TrackInfo track)
+    internal static MediaSite? Find(TrackInfo track)
     {
         if (!MediaPresentation.Browser(track.Source)) return null;
         bool firefox = track.Source.Contains("firefox", StringComparison.OrdinalIgnoreCase);
@@ -48,10 +88,31 @@ internal static unsafe class YouTubeTab
         {
             if (!IsWindowVisible(window)) continue;
             int length = GetWindowTextW(window, caption, 1024);
-            if (length == 0 || !MatchesTitle(new string(caption, 0, length), track.Title)) continue;
-            if (ReadAddress(window, firefox) is { } id) return id;
+            if (length == 0) continue;
+            string name = new(caption, 0, length);
+            bool youtube = MatchesTitle(name, track.Title);
+            if (!youtube && (track.Title.Length < 3 ||
+                !DisplayText.Hyphens(name).Contains(DisplayText.Hyphens(track.Title), StringComparison.OrdinalIgnoreCase))) continue;
+            if (!SameBrowser(window, track.Source)) continue;
+            if (ReadAddress(window, firefox) is not { } site) continue;
+            if (site.Name == "YouTube" && !youtube) continue;
+            return site;
         }
         return null;
+    }
+
+    static bool SameBrowser(nint window, string source)
+    {
+        GetWindowThreadProcessId(window, out int pid);
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            string exe = process.ProcessName;
+            return source.Contains(exe, StringComparison.OrdinalIgnoreCase) ||
+                (exe.Equals("browser", StringComparison.OrdinalIgnoreCase) &&
+                    source.Contains("yandex", StringComparison.OrdinalIgnoreCase));
+        }
+        catch { return false; }
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 24)]
@@ -65,7 +126,7 @@ internal static unsafe class YouTubeTab
 
     // Same x64 UIAutomationClient ABI as TrayLocator. Look up only a known
     // browser address control, never a generic text field in a document.
-    static string? ReadAddress(nint window, bool firefox)
+    static MediaSite? ReadAddress(nint window, bool firefox)
     {
         if (CoInitializeEx(0, 0) < 0) return null;
         nint client = 0, root = 0;
@@ -87,7 +148,7 @@ internal static unsafe class YouTubeTab
         }
     }
 
-    static string? ReadValue(nint client, nint root, int property, string name)
+    static MediaSite? ReadValue(nint client, nint root, int property, string name)
     {
         nint condition = 0, edit = 0, text = Marshal.StringToBSTR(name);
         Variant value = default;
@@ -100,7 +161,7 @@ internal static unsafe class YouTubeTab
             if (first(root, 4, condition, &edit) < 0 || edit == 0) return null;
             var current = (delegate* unmanaged[Stdcall]<nint, int, Variant*, int>)Method(edit, 10);
             if (current(edit, 30045, &value) < 0 || value.Type != 8 || value.Data == 0) return null;
-            return VideoId(Marshal.PtrToStringBSTR(value.Data));
+            return MediaSite.Parse(Marshal.PtrToStringBSTR(value.Data));
         }
         finally
         {
@@ -114,6 +175,7 @@ internal static unsafe class YouTubeTab
     [DllImport("user32", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern nint FindWindowExW(nint parent, nint after, string cls, string? name);
     [DllImport("user32")] static extern bool IsWindowVisible(nint window);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int pid);
     [DllImport("user32", ExactSpelling = true)] static extern int GetWindowTextW(nint window, char* text, int length);
     [DllImport("ole32")] static extern int CoInitializeEx(nint reserved, uint flags);
     [DllImport("ole32")] static extern void CoUninitialize();

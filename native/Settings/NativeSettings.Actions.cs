@@ -64,6 +64,8 @@ internal sealed partial class NativeSettings
         Add("alignRight", s.Align == "right");
         Add("reload");
         Add("openLrc");
+        Add("extraLyrics", s.ExtraLyrics);
+        Add("extraCovers", s.ExtraCovers);
         Add("flyoutReturn", value: L.F("seconds", s.FlyoutReturnSec));
         Add("late");
         Add("early");
@@ -130,6 +132,11 @@ internal sealed partial class NativeSettings
             case "alignRight": s.Align = "right"; break;
             case "reload": host.ReloadLyrics(); return;
             case "openLrc": ShowFolder(s.LyricsFolderResolved); return;
+            case "extraLyrics" when request.Desired is bool lyrics:
+                s.ExtraLyrics = lyrics;
+                host.ReloadLyrics();
+                break;
+            case "extraCovers" when request.Desired is bool covers: s.ExtraCovers = covers; break;
             case "flyoutReturn": s.FlyoutReturnSec = Math.Clamp(s.FlyoutReturnSec + request.Step * .5, 1, 6); break;
             case "late": host.AdjustSync(+500); return;
             case "early": host.AdjustSync(-500); return;
