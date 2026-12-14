@@ -4,7 +4,13 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    sealed record Choice(PlayerRow Row, string Name, string Song);
+    sealed record Choice(PlayerRow Row, string Name, string Detail = "", string Site = "", float SiteWidth = 0,
+        string? IconId = null);
+    readonly Dictionary<string, SKBitmap?> playerIcons = new(StringComparer.OrdinalIgnoreCase);
+    float nameShift, detailShift, countShift;
+    const float TabIndent = 22, NameOffset = 42;
+    const float TabRight = PanelWidth - Pad - PlayerListLayout.Gap - 12;
+    const float TabWidth = TabRight - (Pad + TabIndent + NameOffset);
     Choice[] choices = [];
     MediaWatcher.Player[] sessions = [];
     bool choosing, loadingPlayers, chromeOpen;
@@ -36,6 +42,28 @@ internal sealed partial class NativeLyricsFlyout
         Array.Clear(rowPress);
     }
 
+    // Measure visible letters rather than centring the font's full line box.
+    // Keep a common baseline for names with and without descenders.
+    float PickerShift(SKTypeface face, float size, bool digits = false)
+    {
+        const float em = 1024;
+        using var font = new SKFont(face, em) { Hinting = SKFontHinting.None };
+        font.MeasureText(digits ? "0" : "H", out var cap);
+        font.MeasureText(digits ? "0" : "x", out var lower);
+        return -(cap.MidY + lower.MidY) * size / (2 * em) - BaselineOffset(face, size);
+    }
+
+    async void LoadPlayerIcon(string id)
+    {
+        if (!playerIcons.TryAdd(id, null)) return;
+        SKBitmap? bitmap = null;
+        try { bitmap = await Task.Run(() => SourceIcon.ReadBitmap(id)); }
+        catch (Exception ex) { Diag.Write("Player icon: " + ex.GetType().Name); }
+        if (disposed || !playerIcons.TryGetValue(id, out var current) || current != null) { bitmap?.Dispose(); return; }
+        playerIcons[id] = bitmap;
+        if (choosing) inputUntil = now + .25;
+    }
+
     void HidePlayers()
     {
         ++playerVersion;
@@ -53,6 +81,9 @@ internal sealed partial class NativeLyricsFlyout
         choosing = true;
         if (pickerTime == 0)
         {
+            nameShift = PickerShift(titleFace, 13);
+            detailShift = PickerShift(textFace, 11);
+            countShift = PickerShift(textFace, 11, digits: true);
             chromeOpen = true;
             foldTime = 1;
             firstPlayer = 0;
@@ -96,22 +127,26 @@ internal sealed partial class NativeLyricsFlyout
         // use the same reveal extent and the same visible-to-full mapping.
         choices = PlayerRow.Build(players, true).Select(row =>
         {
-            if (row.Group) return new Choice(row, "Chrome", row.Count.ToString());
+            if (row.Group) return new Choice(row, "Chrome", row.Count.ToString(), IconId: "Chrome");
             var p = row.Player!;
+            if (!row.Nested) return new Choice(row, TrimLabel(PlayerName(p.Source), titleFace, 13, 246), IconId: p.Source);
             var title = p.Title.ReplaceLineEndings(" ");
-            if (row.Nested)
-            {
-                var subtitle = p.Artist.ReplaceLineEndings(" ");
-                if (p.Site is string name)
-                    subtitle = SiteName(new MediaSite(name)) + (subtitle.Length == 0 ? "" : " · " + subtitle);
-                else if (hasTabs)
-                    subtitle = "Windows" + (subtitle.Length == 0 ? "" : " · " + subtitle);
-                return new Choice(row, TrimLabel(title, titleFace, 13, 240),
-                    TrimLabel(subtitle, textFace, 11, 240));
-            }
-            return new Choice(row, TrimLabel(PlayerName(p.Source), titleFace, 13, 264),
-                TrimLabel(title, textFace, 11, 264));
+            var artist = p.Artist.ReplaceLineEndings(" ");
+            var site = p.Site is string name ? SiteName(new MediaSite(name)) : hasTabs ? "Windows" : "";
+            site = TrimLabel(site, textFace, 11, TabWidth / 2);
+            float siteWidth = site.Length > 0 ? Measure(site, textFace, 11) : 0;
+            float artistWidth = TabWidth - (siteWidth > 0 ? siteWidth + 12 : 0);
+            return new Choice(row, TrimLabel(title, titleFace, 13, 240),
+                TrimLabel(artist, textFace, 11, artistWidth), site, siteWidth);
         }).ToArray();
+        foreach (var key in playerIcons.Keys)
+        {
+            if (choices.Any(c => string.Equals(c.IconId, key, StringComparison.OrdinalIgnoreCase))) continue;
+            playerIcons.Remove(key, out var oldIcon);
+            oldIcon?.Dispose();
+        }
+        foreach (var choice in choices)
+            if (choice.IconId is { } id) LoadPlayerIcon(id);
         sessions = players;
         chromeIndex = Array.FindIndex(choices, c => c.Row.Group) + 1;
         chromeCount = chromeIndex > 0 ? choices[chromeIndex - 1].Row.Count : 0;
@@ -162,7 +197,7 @@ internal sealed partial class NativeLyricsFlyout
     int PlayerAt(float x, float y)
     {
         if (x < Pad || x > Pad + Box || y < -boxHeight || y >= 0 || pickerAlpha < .25f) return -1;
-        return Picker.Hit(y - pickerTop);
+        return Picker.Hit(y - pickerTop, Math.Min(x - Pad, Pad + Box - x));
     }
 
     void ScrollPlayers(int step)
@@ -206,7 +241,7 @@ internal sealed partial class NativeLyricsFlyout
     float PickerHeight(float normal)
     {
         if (pickerTime == 0) return normal;
-        float height = PlayerListLayout.Start + PlayerStep * playerRows + PlayerListLayout.Foot;
+        float height = PlayerListLayout.Start + Picker.ViewHeight(playerRows) + PlayerListLayout.Foot;
         return normal + (height - normal) * pickerAlpha;
     }
 
@@ -225,17 +260,17 @@ internal sealed partial class NativeLyricsFlyout
             canvas.DrawRoundRect(SKRect.Create(CloseX - 14, 7, 28, 28), 8, 8, ink);
         }
         Label(canvas, "\uE711", icons, 11, CloseX, 21, Alpha(Mix(muted, foreground, closeHover), alpha), true);
-        DrawChoice(canvas, null, 0, 66, alpha);
-        float bottom = PlayerListLayout.Start + PlayerStep * playerRows;
+        DrawChoice(canvas, null, 0, PlayerListLayout.AutoCenter, alpha);
+        float bottom = PlayerListLayout.Start + list.ViewHeight(playerRows);
         canvas.Save();
         canvas.ClipRect(new(Pad, PlayerListLayout.Start, Pad + Box, bottom));
-        if (chromeIndex > 0)
+        if (chromeIndex > 0 && list.Reveal > 0)
         {
-            float top = list.Top(chromeIndex);
-            var group = new SKRect(Pad, top + 1, Pad + Box, list.ChildrenEnd - 1);
-            ink.Color = Alpha(foreground, alpha * (Light ? .035f : .047f));
+            var group = new SKRect(Pad, list.GroupTop, Pad + Box, list.GroupBottom);
+            float groupAlpha = alpha * list.Reveal;
+            ink.Color = Alpha(foreground, groupAlpha * .04f);
             canvas.DrawRoundRect(group, 12, 12, ink);
-            PickerBorder(canvas, group, Alpha(foreground, alpha * .07f));
+            PickerBorder(canvas, group, Alpha(foreground, groupAlpha * .08f));
         }
 
         for (int i = 1; i <= choices.Length; i++)
@@ -249,18 +284,19 @@ internal sealed partial class NativeLyricsFlyout
             {
                 if (reveal <= 0 || top >= list.ChildrenEnd) continue;
                 canvas.Save();
-                canvas.ClipRect(new(Pad, list.Top(chromeIndex) + PlayerStep, Pad + Box, list.ChildrenEnd - 2));
+                canvas.ClipRect(new(Pad, list.Top(chromeIndex + 1) + PlayerListLayout.Inset,
+                    Pad + Box, list.ChildrenEnd - PlayerListLayout.Inset));
             }
             DrawChoice(canvas, choice, list.VisibleIndex(i), top + PlayerStep / 2, alpha * reveal);
             if (child) canvas.Restore();
         }
         if (choices.Length == 0)
             Label(canvas, loadingPlayers && refreshPlayersAt == 0 ? "…" : L.S("emptyPlayers"),
-                textFace, 12, PanelWidth / 2, PlayerListLayout.Start + 24, Alpha(muted, alpha), true);
+                textFace, 12, PanelWidth / 2, PlayerListLayout.Start + PlayerStep / 2, Alpha(muted, alpha), true);
         canvas.Restore();
         if (list.Extent > VisiblePlayers)
         {
-            float step = VisiblePlayers * PlayerStep / list.Extent;
+            float step = (bottom - PlayerListLayout.Start) / list.Extent;
             ink.Color = Alpha(muted, alpha * .8f);
             canvas.DrawRoundRect(SKRect.Create(PanelWidth - Pad / 2 - 1,
                 PlayerListLayout.Start + Math.Min(playerScroll, list.Extent - VisiblePlayers) * step,
@@ -271,13 +307,13 @@ internal sealed partial class NativeLyricsFlyout
         canvas.Restore();
     }
 
-    void PickerBorder(SKCanvas canvas, SKRect bounds, SKColor color)
+    void PickerBorder(SKCanvas canvas, SKRect bounds, SKColor color, float radius = 12)
     {
         ink.Color = color;
         ink.Style = SKPaintStyle.Stroke;
         ink.StrokeWidth = 1 / (Scale * fit);
         bounds.Inflate(-ink.StrokeWidth / 2, -ink.StrokeWidth / 2);
-        canvas.DrawRoundRect(bounds, 12, 12, ink);
+        canvas.DrawRoundRect(bounds, radius, radius, ink);
         ink.Style = SKPaintStyle.Fill;
     }
 
@@ -289,21 +325,38 @@ internal sealed partial class NativeLyricsFlyout
         int slot = index == 0 ? 0 : index - firstPlayer;
         bool visible = index == 0 || slot is > 0 and <= VisiblePlayers;
         float hot = visible ? rowHover[slot] : 0, down = visible ? rowPress[slot] : 0;
-        var bounds = SKRect.Create(Pad, center - 22, Box, 44);
-        if (child || group) bounds.Inflate(-4, -1);
+        const float rowHeight = PlayerListLayout.RowHeight;
+        var bounds = SKRect.Create(Pad, center - rowHeight / 2, Box, rowHeight);
+        // Match the top and bottom padding in PlayerListLayout. Keep
+        // the inner corners concentric with the expanding outer frame.
+        float reveal = group ? Picker.Reveal : 0;
+        float standalone = child ? 0 : 1 - reveal;
+        float padding = child || group ? Picker.GroupPad : 0;
+        float radius = 12 - padding;
+        bounds.Inflate(-padding, 0);
         bounds.Inflate(-2 * down, -down);
-        if (selected || hot > 0 || down > 0 || !child && !group)
+        if (selected || hot > 0 || down > 0 || standalone > 0)
         {
-            float tint = selected ? .12f : child || group ? 0 : .04f;
+            float tint = selected ? .12f : standalone * .04f;
             ink.Color = Alpha(selected ? accent : foreground, alpha * (tint + hot * .06f + down * .045f));
-            canvas.DrawRoundRect(bounds, 12, 12, ink);
-            if (selected || !child && !group)
-                PickerBorder(canvas, bounds, Alpha(selected ? accent : foreground, alpha * (selected ? .29f : .08f)));
+            canvas.DrawRoundRect(bounds, radius, radius, ink);
+            if (selected || standalone > 0)
+                PickerBorder(canvas, bounds, Alpha(selected ? accent : foreground, alpha * (selected ? .29f : .08f * standalone)), radius);
         }
-        float left = Pad + (child ? 22 : 0) + down * 1.5f;
+        float left = Pad + (child ? TabIndent : 0) + down * 1.5f;
         const float right = PanelWidth - Pad - 22;
         bool playing = choice?.Row.Player?.Playing == true;
         var glyphColor = Alpha(selected || playing ? accent : muted, alpha);
+        float statusX = left + 22;
+        bool branded = false;
+        if (choice?.IconId is { } id && playerIcons.TryGetValue(id, out var bitmap) && bitmap != null)
+        {
+            branded = true;
+            ink.Color = Alpha(SKColors.White, alpha);
+            canvas.DrawBitmap(bitmap, SKRect.Create(statusX - 9, center - 9, 18, 18),
+                new SKSamplingOptions(SKFilterMode.Linear), ink);
+            statusX = right - (selected ? 26 : 0);
+        }
         if (playing)
         {
             // Animated only for the session actually playing. The movement
@@ -313,21 +366,25 @@ internal sealed partial class NativeLyricsFlyout
                 float wave = .5f + .5f * MathF.Sin((float)(now % 100 * 8) + bar * 2.2f);
                 float h = 4 + (bar == 0 ? 4 : 0) + (4 + 3 * level) * wave;
                 ink.Color = glyphColor;
-                canvas.DrawRoundRect(SKRect.Create(left + 21 + 4 * bar, center - h / 2, 2, h), 1, 1, ink);
+                canvas.DrawRoundRect(SKRect.Create(statusX - 1 + 4 * bar, center - h / 2, 2, h), 1, 1, ink);
             }
         }
-        else Label(canvas, choice == null ? "\uE8AB" : group ? "\uE774" : "\uE769",
-            icons, child ? 12 : 15, left + 22, center, glyphColor, true);
-        bool subtitle = !group && choice?.Song.Length > 0;
-        Label(canvas, choice?.Name ?? L.S("autoPlayer"), titleFace, 13, left + 42,
-            center - (subtitle ? 8 : 0), Alpha(foreground, alpha));
-        if (subtitle) Label(canvas, choice!.Song, textFace, 11, left + 42, center + 9, Alpha(muted, alpha));
+        else if (!group || !branded) Label(canvas, choice == null ? "\uE8AB" : group ? "\uE774" : "\uE769",
+            icons, child || branded ? 12 : 15, statusX, center, glyphColor, true);
+        bool subtitle = child && (choice!.Detail.Length > 0 || choice.Site.Length > 0);
+        float titleY = center - (subtitle ? 8 : 0);
+        Label(canvas, choice?.Name ?? L.S("autoPlayer"), titleFace, 13, left + NameOffset, titleY + nameShift, Alpha(foreground, alpha));
+        if (subtitle)
+        {
+            Label(canvas, choice!.Detail, textFace, 11, left + NameOffset, center + 9 + detailShift, Alpha(muted, alpha));
+            Label(canvas, choice.Site, textFace, 11, TabRight - choice.SiteWidth, center + 9 + detailShift, Alpha(muted, alpha));
+        }
         if (group)
         {
-            float badge = left + 42 + Measure("Chrome", titleFace, 13) + 22;
+            float badge = left + NameOffset + Measure("Chrome", titleFace, 13) + 22;
             ink.Color = Alpha(foreground, alpha * .08f);
             canvas.DrawRoundRect(SKRect.Create(badge - 12, center - 9, 24, 18), 9, 9, ink);
-            Label(canvas, choice!.Song, textFace, 11, badge, center, Alpha(muted, alpha), true);
+            Label(canvas, choice!.Detail, textFace, 11, badge, center + countShift, Alpha(muted, alpha), true);
             canvas.Save();
             canvas.Translate(right, center);
             canvas.RotateDegrees(90 + 90 * Smooth(foldTime));
@@ -335,6 +392,6 @@ internal sealed partial class NativeLyricsFlyout
             canvas.DrawPath(arrowPath!, ink);
             canvas.Restore();
         }
-        if (selected) Label(canvas, "\uE73E", icons, 13, right - (group ? 26 : 0), center, Alpha(accent, alpha), true);
+        if (selected) Label(canvas, "\uE73E", icons, 13, right - (group ? 26 : 0), titleY, Alpha(accent, alpha), true);
     }
 }

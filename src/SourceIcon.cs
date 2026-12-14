@@ -54,12 +54,18 @@ internal static class SourceIcon
         return false;
     }
 
-    // IShellItemImageFactory::GetImage(SIIGBF_ICONONLY). Only resolve local
-    // application IDs, never paths or URLs from a media session. Keep just
-    // one small signature, releasing both native handles on this worker.
-    static unsafe SKColor[]? ReadIcon(string source)
+    static SKColor[]? ReadIcon(string source)
     {
-        if (source.Length > 128 || source.AsSpan().ContainsAny("\\/:") || source is "." or "..") return null;
+        using var bitmap = ReadBitmap(source, Side);
+        return bitmap?.Pixels;
+    }
+
+    // IShellItemImageFactory::GetImage(SIIGBF_ICONONLY). Only resolve local
+    // application IDs, never paths or URLs from a media session. Call on a
+    // worker and transfer only the resized pixels, never the shell handles.
+    internal static unsafe SKBitmap? ReadBitmap(string source, int size = 40)
+    {
+        if (source.Length is 0 or > 128 || source.AsSpan().ContainsAny("\\/:\0") || source is "." or "..") return null;
         Guid iid = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
         if (SHCreateItemFromParsingName(@"shell:AppsFolder\" + source, 0, in iid, out var factory) < 0) return null;
         nint bitmap = 0;
@@ -82,8 +88,7 @@ internal static class SourceIcon
                 info[3] = 0x200001;
                 info[4] = 0;
                 if (GetDIBits(dc, bitmap, 0, icon.Height, icon.GetPixels(), info, 0) != icon.Height) return null;
-                using var small = icon.Resize(new SKImageInfo(Side, Side), new SKSamplingOptions(SKFilterMode.Linear));
-                return small?.Pixels;
+                return icon.Resize(new SKImageInfo(size, size), new SKSamplingOptions(SKFilterMode.Linear));
             }
             finally { DeleteDC(dc); }
         }

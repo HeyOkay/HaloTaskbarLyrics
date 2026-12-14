@@ -142,6 +142,8 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         if (!IsVisible) ResetContent();
         base.Dispose();
         covers.Clear();
+        foreach (var icon in playerIcons.Values) icon?.Dispose();
+        playerIcons.Clear();
         textFace.Dispose();
         titleFace.Dispose();
         icons.Dispose();

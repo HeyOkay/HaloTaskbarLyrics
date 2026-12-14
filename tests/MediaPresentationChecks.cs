@@ -206,6 +206,35 @@ internal static class MediaPresentationChecks
 
     static void CheckPlayers()
     {
+        foreach (float amount in new[] { 0, .125f, .5f, .9f, 1 })
+        {
+            var list = new PlayerListLayout(4, 1, 2, amount > 0, amount, 0);
+            float autoEnd = PlayerListLayout.AutoCenter + PlayerListLayout.RowHeight / 2;
+            float nextTop = list.Top(4) + PlayerListLayout.Inset;
+            Check(Math.Abs(list.GroupTop - autoEnd - PlayerListLayout.Gap) < .001f &&
+                Math.Abs(nextTop - list.GroupBottom - PlayerListLayout.Gap) < .001f &&
+                Math.Abs(list.GroupBottom - list.GroupTop - 2 * amount * PlayerListLayout.Step -
+                    list.GroupPad - PlayerListLayout.RowHeight) < .001f, "Uniform card heights and gaps while folding Chrome");
+            Check(Math.Abs(list.Top(1) + PlayerListLayout.Inset - list.GroupTop - amount * PlayerListLayout.Gap) < .001f &&
+                Math.Abs(nextTop + PlayerListLayout.RowHeight + 12 - list.Height) < .001f,
+                "Header and final player retain their margins throughout folding");
+            if (amount > 0)
+                Check(list.Hit(list.GroupTop + list.GroupPad / 2) == -1 &&
+                    list.Hit(list.GroupBottom - list.GroupPad / 2) == -1 &&
+                    list.Hit(list.Top(1) + 24, list.GroupPad / 2) == -1, "Group padding is not interactive");
+            if (amount == 1)
+                Check(list.Top(1) + PlayerListLayout.RowHeight == list.Top(2) &&
+                    list.Top(3) + PlayerListLayout.Inset + PlayerListLayout.RowHeight + PlayerListLayout.Gap ==
+                    list.GroupBottom && list.Hit(list.Top(2) + PlayerListLayout.Inset) == 2,
+                    "Move the header gap below the final tab without shrinking highlights or clipping clicks");
+            Check(list.Hit(autoEnd + 1) == -1 && list.Hit(nextTop - 1) == -1 &&
+                list.Hit(nextTop + 1) == list.VisibleIndex(4), "Picker gaps do not activate neighbouring players");
+        }
+        var edge = new PlayerListLayout(10, 5, 2, true, 1, 0);
+        Check(edge.Top(5) + PlayerListLayout.Inset + PlayerListLayout.RowHeight == edge.Height - PlayerListLayout.Foot &&
+            (edge with { Scroll = 5 }).Top(6) + PlayerListLayout.Inset == PlayerListLayout.Start,
+            "Scrolling can clip between Chrome and the first tab without cutting either highlight");
+        Console.WriteLine("OK equal picker heights and gaps, including collapsed Chrome");
         foreach (bool expanded in new[] { false, true })
         foreach (float amount in new[] { 0, .1f, .5f, .9f, 1 })
         foreach (float scroll in new[] { 0, .45f, 1 })
@@ -344,6 +373,8 @@ internal static class MediaPresentationChecks
         icon.Erase(SKColors.Black);
         Check(SourceIcon.Matches("Chrome", icon, 0x48E27B6DCCBCCC58UL), "Transient Chrome icon");
         Check(!SourceIcon.Matches("other", icon, 0x48E27B6DCCBCCC58UL), "Do not blacklist unrelated albums");
+        foreach (var invalid in new[] { "", ".", "..", @"C:\Music\Player.exe", "https://example.com", "Chrome\0Other" })
+            Check(SourceIcon.ReadBitmap(invalid) == null, "Player icons accept only local application IDs");
         foreach (var (w,h) in new[] { (160,90), (90,160), (150,150), (1920,1080) })
         {
             using var raw = new SKBitmap(w,h);
