@@ -5,7 +5,7 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeSettings
 {
-    static readonly string Version = typeof(NativeSettings).Assembly
+    internal static readonly string Version = typeof(NativeSettings).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
         ?? Updater.Current.ToString();
 

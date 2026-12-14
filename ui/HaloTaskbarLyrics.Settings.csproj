@@ -41,6 +41,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="[2.5.1]" />
     <Compile Include="../src/Loc.cs" Link="Loc.cs" />
     <Content Include="../src/app.ico" Link="Assets/app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Update="Assets/HeaderLogo.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/**/*.ttf" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets/**/*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

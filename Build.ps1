@@ -24,7 +24,7 @@ foreach ($name in 'licenses','THIRD-PARTY-NOTICES.md','LICENSE','LICENSE-EXCEPTI
 foreach ($name in 'HaloTaskbarLyrics.exe','libSkiaSharp.dll','libHarfBuzzSharp.dll',
     'Microsoft.WindowsAppRuntime.dll','Microsoft.WindowsAppRuntime.Insights.Resource.dll',
     'HaloTaskbarLyrics.pri','HaloTaskbarLyrics.Settings.pri','HaloTaskbarLyrics.Settings/App.xbf',
-    'Assets/app.ico','Assets/Fonts/Onest-Bold.ttf','Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png') {
+    'Assets/app.ico','Assets/HeaderLogo.png','Assets/Fonts/Onest-Bold.ttf','Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png') {
     if (!(Test-Path -LiteralPath (Join-Path $Destination $name))) { throw "Missing $name" }
 }
 $extra = Get-ChildItem -LiteralPath $Destination -File -Recurse | Where-Object {

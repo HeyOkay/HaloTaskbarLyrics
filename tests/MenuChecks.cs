@@ -60,17 +60,39 @@ internal sealed partial class NativeSkiaMenu
         {
             L.Set(language);
             List<int> shifts = [];
-            var entries = MenuWindow.QuickActions(true, () => {}, () => {}, shifts.Add, () => {});
+            var entries = MenuWindow.QuickActions(true, () => {}, () => {}, shifts.Add, () => {},
+                "  Song\nName  ", "The Artist", "1.2.3-preview.1");
             Check(entries.Select(e => e.Header).SequenceEqual(new[] {
-                L.S("settings"), "", L.S("reload"), L.S("sync"), "", L.S("exit") }),
+                "Song Name", L.S("settings"), L.S("reload"), L.S("sync"), L.S("exit")+" (v1.2.3-preview.1)" }),
                 "Only basic quick actions in " + language);
-            Check(entries[1].IsSeparator && entries[4].IsSeparator, "Quick action groups");
+            Check(entries[0].IsHeader && !entries[0].Enabled && entries[0].Detail == "The Artist",
+                "Track title and secondary text");
             var sync = entries.Single(row => row.Children != null).Children!;
             foreach (var item in sync) item.Action!();
             Check(shifts.SequenceEqual(new[] { 500, -500, 0 }), "Track sync steps and reset");
             var idle = MenuWindow.QuickActions(false, () => {}, () => {}, shifts.Add, () => {});
-            Check(!idle[2].Enabled && !idle[3].Enabled && idle[0].Enabled && idle[^1].Enabled,
+            Check(!idle[2].Enabled && !idle[3].Enabled && idle[1].Enabled && idle[^1].Enabled &&
+                idle[0].Header == "HaloTaskbarLyrics" && idle[0].Detail.Length == 0,
                 "No track available");
+            foreach (float dpi in new[] {1f, 1.25f, 1.5f, 1.75f, 2f, 3f})
+            {
+                var test = new NativeSkiaMenu {work = new(0,0,1920,1080)};
+                using var root = test.Create(entries,dpi);
+                using var title = SKTypeface.FromFamilyName("Segoe UI Variable Text",
+                    SKFontStyleWeight.SemiBold,SKFontStyleWidth.Normal,SKFontStyleSlant.Upright);
+                using var detail = SKTypeface.FromFamilyName("Segoe UI Variable Small");
+                float header = 4+8+NativeMenuTextLayout.LineHeight(title,13)+8+
+                    NativeMenuTextLayout.LineHeight(detail,11)+16+1/dpi;
+                Check(Math.Abs(root.RowTop(1)-header)<.01, "Halo header and physical divider");
+                root.MoveSelection(1);
+                Check(root.Selected == 1, "Keyboard skips header");
+                var longTitle = new string('W', 150);
+                root.Replace(MenuWindow.QuickActions(true,()=>{},()=>{},shifts.Add,()=>{},longTitle,
+                    "Группа 👩‍🎤"),dpi);
+                Check(root.Width == Math.Ceiling(320*dpi) && root.RowTop(1)>header, "Wrap long metadata");
+                using var sub = test.Create([new(){Header="A"}],dpi);
+                Check(sub.Width == Math.Ceiling(96*dpi), "Halo child minimum");
+            }
         }
         Console.WriteLine("OK compact menu and track sync in RU and EN");
         LayoutChecks.Run();
@@ -125,6 +147,7 @@ internal sealed partial class NativeSkiaMenu
                 output.Canvas.Clear(SKColors.Transparent);
                 draw.Invoke(level, [output.Canvas, new SKRect(0,0,w/scale,h/scale), scale]);
             }
+            DrawNative();
             int before = reads;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             for (int n=0; n<120; n++)
@@ -160,7 +183,9 @@ internal sealed partial class NativeSkiaMenu
         }
         Check(NativeMenuScroll.EnsureVisible(0, 200, 500, 300, 330)==134, "scroll");
         Check(NativeMenuPointerPolicy.Evaluate(2, 0, 3, 5, true).Delay == NativeMenuHoverKind.Open, "hover");
-        var crossing = NativeMenuPointerPolicy.Evaluate(2, 0, 2, 3, false);
+        var adjacent = NativeMenuPointerPolicy.Evaluate(2, 0, 2, 3, false);
+        Check(adjacent.ImmediateCloseDepth == 0 && adjacent.Delay == null, "plain command closes child");
+        var crossing = NativeMenuPointerPolicy.Evaluate(2, 0, 2, 3, false, crossingToChild: true);
         Check(crossing.ImmediateCloseDepth == null && crossing.Delay == NativeMenuHoverKind.Close,
             "crossing Reload on the way to Sync commands must keep the child open");
         Check(NativeMenuPointerPolicy.Evaluate(2, 1, 0, null, false) == default,
@@ -174,12 +199,14 @@ internal sealed partial class NativeSkiaMenu
         hover.Schedule(hover, 2, ()=>{});
         clock=81;
         Check(hover.Take(hover)==null, "stale hover");
-        clock=150;
+        clock=269;
+        Check(hover.Take(hover)==null, "wait the full 200ms after the last row change");
+        clock=270;
         Check(hover.Take(hover)!=null, "new submenu deadline");
         hover.Schedule(hover, null, ()=>{}, NativeMenuHoverKind.Close);
-        clock=349;
+        clock=469;
         Check(hover.Take(hover)==null, "allow a diagonal crossing for 200 ms");
-        clock=350;
+        clock=470;
         Check(hover.Take(hover)!=null, "close the child when still on an adjacent command");
         var path = Path.Combine(AppContext.BaseDirectory, "Microsoft.UI.Xaml", "Assets", "NoiseAsset_256x256_PNG.png");
         using var img = NativeSurfaceNoiseAsset.Load(path, out string status);

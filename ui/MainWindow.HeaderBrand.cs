@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     private const double HeaderWordmarkFontSize = 658.6038224327436 * HeaderArtworkScale;
     private const double HeaderWordmarkTextLeft = 939.71534 * HeaderArtworkScale;
     private const double HeaderWordmarkBaseline = 670.015625 * HeaderArtworkScale;
-    private readonly BitmapImage headerLogo = new(new Uri("ms-appx:///Assets/app.ico"));
+    private readonly BitmapImage headerLogo = new(new Uri("ms-appx:///Assets/HeaderLogo.png"));
 
     private Canvas BuildNativeHeaderBrand()
     {

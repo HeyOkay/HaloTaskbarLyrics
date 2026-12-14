@@ -15,8 +15,7 @@ internal sealed class NativeMenuHoverState(Func<long>? milliseconds=null)
     internal void Schedule(object source,int? index,Action callback,NativeMenuHoverKind purpose=NativeMenuHoverKind.Open)
     {
         owner=source;row=index;kind=purpose;action=callback;
-        // Keep the longer grace period for crossing the gap between panels.
-        deadline=now()+(purpose==NativeMenuHoverKind.Open?80:200);
+        deadline=now()+200;
     }
     internal Action? Take(object source){if(!IsScheduledFor(source)||RemainingMs>0)return null;var result=action;Cancel();return result;}
     internal void Cancel(){owner=null;row=null;action=null;deadline=0;}

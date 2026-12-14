@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
-using Microsoft.UI.Windowing;
+using Windows.UI.ViewManagement;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -26,8 +26,9 @@ public sealed partial class MainWindow
         try { ShowFontPicker(); }
         catch (Exception ex)
         {
-            fontWindow?.Close();
+            var failed = fontWindow;
             fontWindow = null;
+            failed?.Close();
             EnableWindow(hwnd, true);
             if (!closing) ApplyState(state with { Error = ex.Message });
         }
@@ -40,74 +41,60 @@ public sealed partial class MainWindow
         var pickerHandle = WinRT.Interop.WindowNative.GetWindowHandle(pickerWindow);
         var appWindow = pickerWindow.AppWindow;
         appWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico"));
-        var work = CurrentWindowMonitor().Work;
-        int Dip(int value) => (int)Math.Round(value * CurrentDpi() / 96d);
-        var presenter = (OverlappedPresenter)appWindow.Presenter;
-        presenter.IsAlwaysOnTop = true;
-        presenter.PreferredMinimumWidth = Math.Min(work.Width, Dip(440));
-        presenter.PreferredMinimumHeight = Math.Min(work.Height, Dip(420));
-        int width = Math.Min(work.Width, Dip(500)), height = Math.Min(work.Height, Dip(620));
-        appWindow.MoveAndResize(new(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
-        var panel = new Grid
-        {
-            Padding = new(16), RequestedTheme = root.RequestedTheme,
-            Background = Brush(dark ? "#202020" : "#F3F3F3")
-        };
-        for (int i = 0; i < 5; i++)
-            panel.RowDefinitions.Add(new RowDefinition { Height = i == 2 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        var search = new TextBox { PlaceholderText = L.S("searchFonts"), FontSize = 13 };
-        var list = new ListView { SelectionMode = ListViewSelectionMode.Single };
-        AutomationProperties.SetAutomationId(search, "font.search");
-        AutomationProperties.SetAutomationId(list, "font.families");
-        AutomationProperties.SetName(list, L.S("fontCaption"));
-        var bitmap = new WriteableBitmap(872, 60);
-        var preview = new Image { Source = bitmap, Height = 30, HorizontalAlignment = HorizontalAlignment.Left };
-        var frame = new Border
-        {
-            Margin = new(0, 12, 0, 12), Padding = new(14, 12, 14, 12), CornerRadius = new(6),
-            Background = Brush(dark ? "#2D2D2D" : "#FFFFFF"), BorderThickness = new(1),
-            BorderBrush = Brush(dark ? "#29FFFFFF" : "#29000000"), Child = preview
-        };
-        Button MakeButton(string key) => new() { Content = L.S(key), FontSize = 13, Padding = new(14,6,14,6) };
-        var add = MakeButton("addFromFile");
-        var folder = MakeButton("folder");
-        var cancel = MakeButton("cancel");
-        var select = MakeButton("select");
-        select.Background = Brush(AccentHex);
-        select.Foreground = Brush(dark ? "#1A1A1A" : "#FFFFFF");
-        AutomationProperties.SetAutomationId(select, "font.select");
-        AutomationProperties.SetAutomationId(cancel, "font.cancel");
-        ToolTipService.SetToolTip(folder, L.S("folderTip"));
-        var footer = new Grid { Margin = new(0,14,0,0) };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Left };
-        var confirm = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(add);
-        actions.Children.Add(folder);
-        confirm.Children.Add(cancel);
-        confirm.Children.Add(select);
-        footer.Children.Add(actions);
-        footer.Children.Add(confirm);
-        var status = Text("", 12, true);
-        status.Visibility = Visibility.Collapsed;
-        Grid.SetRow(frame, 1);
-        Grid.SetRow(list, 2);
-        Grid.SetRow(status, 3);
-        Grid.SetRow(footer, 4);
-        panel.Children.Add(search);
-        panel.Children.Add(frame);
-        panel.Children.Add(list);
-        panel.Children.Add(status);
-        panel.Children.Add(footer);
+        ConfigurePickerWindow(pickerWindow, pickerHandle);
+        var bitmap = new WriteableBitmap(748, 60);
+        var preview = new Image { Source = bitmap, Height = 30, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
+        var chrome = new PickerChrome(this, pickerWindow, preview);
+        var panel = chrome.Panel;
+        var search = chrome.Search;
+        var list = chrome.List;
+        var status = chrome.Status;
+        var select = chrome.Select;
+        var cancel = chrome.Cancel;
+        var add = chrome.Add;
+        var folder = chrome.Folder;
         pickerWindow.Content = panel;
         string selected = state.Items["font"].Value ?? "";
         string previous = selected;
         var families = new List<(string Key, string Label, string? Note)>();
         var visible = new List<string>();
         bool accepted = false;
+        bool dismissing = false;
+        async void Dismiss()
+        {
+            if (dismissing || fontWindow != pickerWindow) return;
+            dismissing = true;
+            panel.IsHitTestVisible = false;
+            try { await chrome.Fade(false); }
+            catch (Exception error) { Debug.WriteLine(error); }
+            finally
+            {
+                if (!closing && fontWindow == pickerWindow)
+                {
+                    try { appWindow.Hide(); }
+                    finally { pickerWindow.Close(); }
+                }
+            }
+        }
+        chrome.Close.Click += (_, _) => Dismiss();
+        appWindow.Closing += (_, e) =>
+        {
+            if (closing || dismissing || fontWindow != pickerWindow) return;
+            e.Cancel = true;
+            Dismiss();
+        };
         void Report(string message)
         {
             status.Text = message;
             status.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        void RevealSelection()
+        {
+            if (list.SelectedIndex < 0 || !list.IsLoaded) return;
+            // Start with a whole row and leave the current font in context.
+            int before = Math.Clamp((int)(list.ActualHeight / 80) - 1, 0, 3);
+            list.ScrollIntoView(list.Items[Math.Max(0, list.SelectedIndex - before)], ScrollIntoViewAlignment.Leading);
+            list.ScrollIntoView(list.SelectedItem);
         }
         void Filter(bool initial = false)
         {
@@ -133,8 +120,8 @@ public sealed partial class MainWindow
                         // Draw its label with the same face as the preview.
                         try
                         {
-                            var sample = new WriteableBitmap(800, 48);
-                            byte[] pixels = catalog.Preview(face.Key, false, dark, 800, 48, face.Label);
+                            var sample = new WriteableBitmap(736, 48);
+                            byte[] pixels = catalog.Preview(face.Key, false, dark, 736, 48, face.Label);
                             using (var stream = sample.PixelBuffer.AsStream()) stream.Write(pixels);
                             sample.Invalidate();
                             var image = new Image { Source = sample, Height = 24, HorizontalAlignment = HorizontalAlignment.Left };
@@ -151,7 +138,7 @@ public sealed partial class MainWindow
             int currentIndex = visible.IndexOf(selected);
             list.SelectedIndex = initial && currentIndex < 0 && visible.Count > 0 ? 0 : currentIndex;
             select.IsEnabled = list.SelectedIndex >= 0;
-            if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
+            RevealSelection();
         }
         void Load()
         {
@@ -227,27 +214,43 @@ public sealed partial class MainWindow
         };
         void Accept()
         {
-            if (!select.IsEnabled || accepted) return;
+            if (!select.IsEnabled || accepted || dismissing) return;
             accepted = true;
             send(new("font", Font: selected));
-            pickerWindow.Close();
+            Dismiss();
         }
         select.Click += (_, _) => Accept();
-        cancel.Click += (_, _) => pickerWindow.Close();
+        cancel.Click += (_, _) => Dismiss();
         list.DoubleTapped += (_, _) => Accept();
         panel.KeyDown += (_, e) =>
         {
-            if (e.Key == VirtualKey.Escape) { e.Handled = true; pickerWindow.Close(); }
+            if (e.Key == VirtualKey.Escape) { e.Handled = true; Dismiss(); }
             else if (e.Key == VirtualKey.Enter) { e.Handled = true; Accept(); }
         };
         panel.Loaded += (_, _) =>
         {
+            if (!dismissing)
+            {
+                try { _ = chrome.Fade(true); }
+                catch (Exception error) { Debug.WriteLine(error); panel.Opacity = 1; }
+            }
             search.Focus(FocusState.Programmatic);
-            if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
+            RevealSelection();
         };
+        void RefreshTheme(UISettings sender, object args)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (closing || fontWindow != pickerWindow) return;
+                chrome.ApplyTheme();
+                Filter();
+            });
+        }
+        settings.ColorValuesChanged += RefreshTheme;
         void ClosePicker(object sender, WindowEventArgs args) => pickerWindow.Close();
         pickerWindow.Closed += (_, _) =>
         {
+            settings.ColorValuesChanged -= RefreshTheme;
             Closed -= ClosePicker;
             fontWindow = null;
             if (closing) return;

@@ -6,7 +6,8 @@ internal readonly record struct NativeMenuPointerPlan(int? ImmediateCloseDepth,N
 /// Allow diagonal movement across a command row into the open child.</summary>
 internal static class NativeMenuPointerPolicy
 {
-    internal static NativeMenuPointerPlan Evaluate(int levels,int? hitDepth,int? hitRow,int? openChildRow,bool hasChildren)
+    internal static NativeMenuPointerPlan Evaluate(int levels,int? hitDepth,int? hitRow,int? openChildRow,bool hasChildren,
+        bool crossingToChild=false)
     {
         if(levels<1)throw new ArgumentOutOfRangeException(nameof(levels));
         if(hitDepth is not {} depth)return levels>1?new(null,NativeMenuHoverKind.Outside,0):default;
@@ -16,7 +17,8 @@ internal static class NativeMenuPointerPolicy
         {
             if(descendants&&openChildRow==row)
                 return depth+2<levels?new(null,NativeMenuHoverKind.DeepClose,depth+1):default;
-            if(hasChildren)return new(descendants?depth:null,NativeMenuHoverKind.Open,null);
+            if(!crossingToChild||hasChildren)
+                return new(descendants?depth:null,hasChildren?NativeMenuHoverKind.Open:null,null);
         }
         return descendants?new(null,NativeMenuHoverKind.Close,depth):default;
     }

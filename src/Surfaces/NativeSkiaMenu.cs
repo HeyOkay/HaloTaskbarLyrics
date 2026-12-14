@@ -18,6 +18,7 @@ internal sealed partial class NativeSkiaMenu
     TrayTaskbarEdge edge;
     bool rearranging;
     bool keyboardSelection;
+    POINT? previousPointer;
 
     internal bool IsOpen => levels.Count != 0;
     internal bool IsPresented => IsOpen || owned.Any(level => level.FromWidget && level.IsClosing);
@@ -27,10 +28,11 @@ internal sealed partial class NativeSkiaMenu
         else dispatcher.Post(static state => ((Action)state!).Invoke(), callback);
     }
 
-    internal void Show(POINT anchor, IReadOnlyList<MenuEntry> entries)
+    internal void Show(POINT anchor, IReadOnlyList<MenuEntry> entries, Func<int,int,bool>? contextAnchor = null)
     {
         if (entries.Count == 0) return;
         this.anchor = anchor;
+        previousPointer = null;
         keyboardSelection = false;
         float scale = MeasureMonitor();
         CancelHover();
@@ -56,7 +58,7 @@ internal sealed partial class NativeSkiaMenu
 
             root.ShowPanel(Position(0), Theme.IsLight, false);
             dismiss = new NativeSurfaceDismiss(Post, hwnd => owned.Any(level => level.OwnsWindow(hwnd)),
-                (x, y) => PointerWindow(x, y) != null, () => Hide(), independentMouse: true);
+                (x, y) => PointerWindow(x, y) != null, () => Hide(), contextAnchor, independentMouse: true);
             SetForegroundWindow(root.Handle);
             SetFocus(root.Handle);
             NativeSkiaSurface.RestackLiveSurfaces();
@@ -211,7 +213,7 @@ internal sealed partial class NativeSkiaMenu
         if (!levels.Contains(level)) return;
         CancelHover();
         var entry = level.Entries[index];
-        if (!entry.Enabled || entry.IsSeparator) return;
+        if (!entry.Enabled || entry.IsSeparator || entry.IsHeader) return;
         if (entry.Children is { Count: > 0 }) { OpenChild(level, index, keyboard); return; }
         if (entry.Value != null)
         {
@@ -319,8 +321,19 @@ internal sealed partial class NativeSkiaMenu
             step = level.StepAt(row, x);
         }
 
+        // As in Halo, switching to a plain command immediately removes the
+        // child. Preserve the crossing grace only while heading into Sync.
+        bool crossing = false;
+        if (previousPointer is { } previous && depth is { } d && d + 1 < levels.Count)
+        {
+            var child = levels[d + 1].Target;
+            bool right = child.Left > levels[d].Target.Left;
+            int dx = right ? point.X - previous.X : previous.X - point.X;
+            crossing = dx > 0 || dx == 0 && hover.Kind == NativeMenuHoverKind.Close;
+        }
+        previousPointer = point;
         var plan = NativeMenuPointerPolicy.Evaluate(levels.Count, depth, row, level?.ChildRow,
-            row is { } index && level!.Entries[index].Children is { Count: > 0 });
+            row is { } index && level!.Entries[index].Children is { Count: > 0 }, crossing);
         foreach (var other in levels)
             if (other != level) other.Select(null);
         level?.Select(row, step: step);

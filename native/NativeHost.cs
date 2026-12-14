@@ -235,7 +235,9 @@ internal sealed partial class NativeHost : IDisposable
         Wake();
         if(MenuWindow.IsOpen) { MenuWindow.CloseOpen(); return; }
         flyout.Close();
-        MenuWindow.ShowAtCursor(MenuWindow.QuickActions(Track!=null,preferences.Open,ReloadLyrics,AdjustSync,Quit));
+        var (x,y) = widget.Center;
+        MenuWindow.ShowAt(x, y, MenuWindow.QuickActions(Track!=null, preferences.Open, ReloadLyrics,
+            AdjustSync, Quit, Track?.Title, Track?.Artist, NativeSettings.Version), widget.ContainsRing);
     }
 
     internal void Rebind() { widget.Rebind(); Wake(); }

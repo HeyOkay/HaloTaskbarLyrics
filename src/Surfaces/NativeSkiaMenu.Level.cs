@@ -1,3 +1,4 @@
+using System.Globalization;
 using SkiaSharp;
 using TaskbarLyrics;
 using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
@@ -9,7 +10,7 @@ internal sealed partial class NativeSkiaMenu
     sealed partial class Level(NativeSkiaMenu owner) : NativeSkiaSurface(owner.Post)
     {
         const float ButtonWidth = 28, StepInset = 8;
-        readonly record struct Row(float Top, float Height)
+        readonly record struct Row(float Top, float Height, string[]? Titles = null, string[]? Details = null)
         {
             internal float Bottom => Top + Height;
         }
@@ -18,21 +19,24 @@ internal sealed partial class NativeSkiaMenu
         readonly SKTypeface textFace = SKTypeface.FromFamilyName(
             OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe UI Variable Text" : "Segoe UI",
             SKFontStyle.Normal);
+        readonly SKTypeface titleFace = SKTypeface.FromFamilyName(
+            OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe UI Variable Text" : "Segoe UI",
+            SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        readonly SKTypeface detailFace = SKTypeface.FromFamilyName(
+            OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe UI Variable Small" : "Segoe UI",
+            SKFontStyle.Normal);
         readonly SKTypeface icons = SKTypeface.FromFamilyName(
             OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Segoe Fluent Icons" : "Segoe MDL2 Assets",
             SKFontStyle.Normal);
         readonly SKPaint paint = new() { IsAntialias = true };
         float line, width, height, valueWidth, scrollOffset, viewportHeight;
-        // The lyrics menu allows multiple independent toggles in a group.
-        // Keep the label gutter stable even if every toggle is unchecked.
-        const float Column = 24;
-        protected override int MaxRasterScale => 1;
+        float column, titleLine, detailLine;
         protected override bool FixedOverlayGeometry => true;
         protected override SKColor SurfaceFill => AcrylicEnabled ? SKColors.Transparent
             : Light ? new SKColor(243, 243, 243) : new SKColor(32, 32, 32);
         int selectedStep;
-        SKImage? labels;
-        (int Width, int Height, float Scale, float Scroll, bool Light) labelKey;
+        SKPicture? labels;
+        (int Width, int Height, float Scale, int Samples, float Scroll, bool Light) labelKey;
         int refreshCount;
         double refreshTotal, refreshMax;
         bool disposed;
@@ -48,6 +52,8 @@ internal sealed partial class NativeSkiaMenu
         float StepEnd => width - StepInset;
         float StepStart => StepEnd - 2 * ButtonWidth - valueWidth;
         float Measure(string text) => NativeMenuTextLayout.Measure(text, textFace, 13);
+        float MeasureTitle(string text) => NativeMenuTextLayout.Measure(text, titleFace, 13);
+        float MeasureDetail(string text) => NativeMenuTextLayout.Measure(text, detailFace, 11);
         float MeasureGlyph(string glyph, float size) =>
             NativeMenuTextLayout.Measure(glyph, icons, size, "Segoe MDL2 Assets");
 
@@ -65,18 +71,23 @@ internal sealed partial class NativeSkiaMenu
             ClearLabels();
             LayoutScale = scale;
             line = NativeMenuTextLayout.LineHeight(textFace, 13);
+            column = Entries.Any(e => e.Checked) ? 24 : 6;
+            titleLine = NativeMenuTextLayout.LineHeight(titleFace, 13);
+            detailLine = NativeMenuTextLayout.LineHeight(detailFace, 11);
             valueWidth = 34;
             foreach (var entry in Entries)
                 if (entry.Value != null) valueWidth = Math.Max(valueWidth, Measure(entry.Value()) + 6);
 
-            float padding = 8 + 8 + Column + 10, body = 0;
-            float y = 4;
-            rows.Clear();
+            float padding = 8 + 8 + column + 10, body = 0;
             foreach (var entry in Entries)
             {
-                float rowHeight = line + 14;
-                if (entry.IsSeparator) rowHeight = 8 + 1 / scale;
-                else
+                if (entry.IsHeader)
+                {
+                    float measured = Math.Max(MeasureTitle(entry.Header),
+                        entry.Detail.Length == 0 ? 0 : MeasureDetail(entry.Detail));
+                    body = Math.Max(body, Math.Min(measured, 320 - padding));
+                }
+                else if (!entry.IsSeparator)
                 {
                     float extra = 0;
                     if (entry.Children is { Count: > 0 })
@@ -85,13 +96,60 @@ internal sealed partial class NativeSkiaMenu
                     if (entry.Value != null) extra = 16 + 2 * ButtonWidth + valueWidth;
                     body = Math.Max(body, Measure(entry.Header) + extra);
                 }
-                rows.Add(new(y, rowHeight));
-                y += rowHeight;
             }
 
             float minimum = owner.levels.Count == 0 || owner.levels[0] == this ? 180 : 96;
             width = MathF.Ceiling(Math.Min(Math.Max(minimum, padding + body), owner.work.Width / scale) * scale) / scale;
+            float y = 4;
+            rows.Clear();
+            foreach (var entry in Entries)
+            {
+                if (entry.IsHeader)
+                {
+                    float available = Math.Max(1, width - padding);
+                    var titles = Wrap(entry.Header, available, MeasureTitle);
+                    var details = Wrap(entry.Detail, available, MeasureDetail);
+                    float h = 8 + titles.Length * titleLine + (details.Length > 0 ? 8 + details.Length * detailLine : 0)
+                        + 8 + 8 + 1 / scale;
+                    rows.Add(new(y, h, titles, details));
+                    y += h;
+                    continue;
+                }
+                float rowHeight = entry.IsSeparator ? 8 + 1 / scale : line + 14;
+                rows.Add(new(y, rowHeight));
+                y += rowHeight;
+            }
             height = MathF.Ceiling((y + 4) * scale) / scale;
+        }
+
+        static string[] Wrap(string text, float available, Func<string, float> measure)
+        {
+            if (text.Length == 0) return [];
+            if (measure(text) <= available) return [text];
+            List<string> result = [];
+            string current = "";
+            foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string candidate = current.Length == 0 ? word : current + " " + word;
+                if (measure(candidate) <= available) { current = candidate; continue; }
+                if (current.Length > 0) result.Add(current);
+                current = word;
+                if (measure(word) <= available) continue;
+                current = "";
+                var elements = StringInfo.GetTextElementEnumerator(word);
+                while (elements.MoveNext())
+                {
+                    string element = elements.GetTextElement();
+                    if (current.Length > 0 && measure(current + element) > available)
+                    {
+                        result.Add(current);
+                        current = "";
+                    }
+                    current += element;
+                }
+            }
+            if (current.Length > 0) result.Add(current);
+            return result.ToArray();
         }
 
         internal void ShowPanel(RECT bounds, bool light, bool child)
@@ -115,15 +173,18 @@ internal sealed partial class NativeSkiaMenu
             viewportHeight = bounds.Height;
             scrollOffset = Math.Clamp(scrollOffset, 0, Math.Max(0, height - viewportHeight));
             int w = (int)Math.Round(bounds.Width * scale), h = (int)Math.Round(bounds.Height * scale);
-            var key = (w, h, scale, scrollOffset, Light);
+            int samples = Math.Clamp((int)MathF.Round(canvas.TotalMatrix.ScaleX / scale), 1, 4);
+            var key = (w, h, scale, samples, scrollOffset, Light);
             if (labels == null || labelKey != key)
             {
                 ClearLabels();
-                using var layer = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
-                layer.Canvas.Clear(SKColors.Transparent);
-                layer.Canvas.Scale(scale);
-                using (NativeSurfaceText.BeginPhysicalPass(1)) DrawLabels(layer.Canvas, bounds, scale);
-                labels = layer.Snapshot();
+                // Retain DirectWrite A8 masks rather than premultiplying text on
+                // a transparent BGRA layer before blending it over the highlight.
+                using var recorder = new SKPictureRecorder();
+                var layer = recorder.BeginRecording(SKRect.Create(w * samples, h * samples));
+                layer.Scale(scale * samples);
+                using (NativeSurfaceText.BeginPhysicalPass(samples)) DrawLabels(layer, bounds, scale);
+                labels = recorder.EndRecording();
                 labelKey = key;
             }
             if ((Selected ?? ChildRow) is { } i)
@@ -143,7 +204,10 @@ internal sealed partial class NativeSkiaMenu
                 canvas.DrawRoundRect(hover, 4, 4, paint);
                 canvas.Restore();
             }
-            canvas.DrawImage(labels, bounds, new SKSamplingOptions(SKFilterMode.Nearest));
+            canvas.Save();
+            canvas.ResetMatrix();
+            canvas.DrawPicture(labels);
+            canvas.Restore();
         }
 
         void ClearLabels()
@@ -159,12 +223,32 @@ internal sealed partial class NativeSkiaMenu
             canvas.Translate(0, -scrollOffset);
             var foreground = NativeMenuVisualContract.Foreground(Light);
             var muted = NativeMenuVisualContract.Muted(Light);
-            float left = 12 + Column, right = bounds.Right - 14;
+            float left = 12 + column, right = bounds.Right - 14;
             for (int i = 0; i < rows.Count; i++)
             {
                 var row = rows[i];
                 if (row.Bottom < scrollOffset || row.Top >= scrollOffset + viewportHeight) continue;
                 var entry = Entries[i];
+                if (entry.IsHeader)
+                {
+                    float y = row.Top + 8;
+                    foreach (var title in row.Titles!)
+                    {
+                        var pt = NativeMenuTextLayout.Origin(titleFace, 13, left, y, LayoutScale);
+                        NativeSurfaceText.Draw(canvas, title, titleFace, 13, pt.X, pt.Y, foreground);
+                        y += titleLine;
+                    }
+                    y += 8;
+                    foreach (var detail in row.Details!)
+                    {
+                        var pt = NativeMenuTextLayout.Origin(detailFace, 11, left, y, LayoutScale);
+                        NativeSurfaceText.Draw(canvas, detail, detailFace, 11, pt.X, pt.Y, muted);
+                        y += detailLine;
+                    }
+                    paint.Color = NativeMenuVisualContract.Contour;
+                    canvas.DrawRect(12, row.Bottom - 4 - 1 / scale, bounds.Width - 24, 1 / scale, paint);
+                    continue;
+                }
                 if (entry.IsSeparator)
                 {
                     paint.Color = NativeMenuVisualContract.Contour;
@@ -225,7 +309,7 @@ internal sealed partial class NativeSkiaMenu
             NativeSurfaceText.Draw(canvas, glyph, icons, size, origin.X, origin.Y, color, "Segoe MDL2 Assets");
         }
 
-        bool Selectable(int i) => Entries[i].Enabled && !Entries[i].IsSeparator;
+        bool Selectable(int i) => Entries[i].Enabled && !Entries[i].IsSeparator && !Entries[i].IsHeader;
 
         internal int? Hit(float x, float y)
         {
@@ -369,6 +453,8 @@ internal sealed partial class NativeSkiaMenu
             base.Dispose();
             ClearLabels();
             textFace.Dispose();
+            titleFace.Dispose();
+            detailFace.Dispose();
             icons.Dispose();
             paint.Dispose();
         }
