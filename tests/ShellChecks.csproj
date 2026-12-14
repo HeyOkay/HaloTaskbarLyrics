@@ -16,6 +16,8 @@
     <Compile Include="../src/Loc.cs" />
     <Compile Include="../src/Settings.cs" />
     <Compile Include="../native/SmoothInk.cs" />
+    <Compile Include="../native/Win32Loop.cs" />
+    <Compile Include="../native/Flyout/LyricScroll.cs" />
     <Compile Include="../native/AudioResponse.cs" />
     <Compile Include="../native/Widget/LyricMask.cs" />
     <Compile Include="../native/Widget/LetterWave.cs" />

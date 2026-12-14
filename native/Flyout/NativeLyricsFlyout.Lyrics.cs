@@ -22,7 +22,8 @@ internal sealed partial class NativeLyricsFlyout
     List<LyricLine>? lines;
     SKTypeface lyricsFace = null!;
     (string? Name, bool Bold) font;
-    float leading, baseline, lyricAlpha, listY = float.NaN, followY, thumb, thumbY, thumbH, fill;
+    float leading, baseline, lyricAlpha, listY = float.NaN, followY, thumb, thumbGrab, fill;
+    LyricScroll scroll;
     float fresh;
     float? wheelTarget;
     bool thumbHover;
@@ -61,6 +62,9 @@ internal sealed partial class NativeLyricsFlyout
 
     void BuildRows()
     {
+        if (Scrolling) ReleasePress();
+        scroll = default;
+        thumbHover = false;
         font = (host.Prefs.FontFamily, host.Prefs.Bold);
         lyricsFace = NativeFonts.Resolve(font.Name, font.Bold);
         using var metrics = new SKFont(lyricsFace, TextSize);
@@ -100,6 +104,8 @@ internal sealed partial class NativeLyricsFlyout
             rows.Add(new Row(top, height, width, [.. parts], order));
             top += height;
         }
+        if (rows.Count > 0)
+            scroll = new(Box, top, rows[^1].Center - rows[Math.Min(2, rows.Count - 1)].Center);
     }
 
     int RowAt(float y)
@@ -128,9 +134,12 @@ internal sealed partial class NativeLyricsFlyout
         lyricAlpha = opening ? targetAlpha : Ease(lyricAlpha, targetAlpha, dt, .09f);
         if (!has || swap) return swap;
 
-        var pos = host.Position + host.TrackOffset;
+        // The text and the player use the same optimistic seek position,
+        // including clicks on the timeline while browsing a different verse.
+        var pos = (holdFraction.HasValue ? host.Snapshot!.Track.Duration * fraction : host.Position)
+            + host.TrackOffset;
         int index = LrcParser.IndexAt(lines!, pos + TimeSpan.FromMilliseconds(host.Prefs.LineLeadMs));
-        if (index == seekLine || now > seekUntil || seekLine >= rows.Count) seekLine = -1;
+        if (index == seekLine || !holdFraction.HasValue || seekLine >= rows.Count) seekLine = -1;
         if (seekLine >= 0) index = seekLine;
         bool first = float.IsNaN(listY);
         if (index != playingLine || first)
@@ -153,7 +162,7 @@ internal sealed partial class NativeLyricsFlyout
         float focus = rows[Math.Max(0, index)].Center;
         float slot = rows[Math.Min(2, rows.Count - 1)].Center;
         followY = Math.Min(0, slot - focus);
-        if (thumbHover && wheelTarget.HasValue) wheelUntil = now + Math.Clamp(host.Prefs.FlyoutReturnSec, .5, 30);
+        if ((Scrolling || thumbHover) && wheelTarget.HasValue) HoldScroll();
         if (now >= wheelUntil) wheelTarget = null;
         float target = wheelTarget ?? followY;
         listY = first ? target : Ease(listY, target, dt, wheelTarget.HasValue ? .06f : .12f);
@@ -165,23 +174,33 @@ internal sealed partial class NativeLyricsFlyout
             float alpha = index == i ? 1 : Math.Max(.16f, .62f - .14f * distance) * (i < index ? .85f : 1);
             row.Opacity = first ? alpha : Ease(row.Opacity, alpha, dt, .12f);
         }
-        thumbH = Math.Max(28, Box * Box / (rows[^1].Bottom + Box));
-        thumbY = 6 + Unit((view - rows[0].Center) / Math.Max(1, rows[^1].Center - rows[0].Center)) * (Box - 12 - thumbH);
-        thumb = Ease(thumb, wheelTarget.HasValue && expansion == 0 ? InkOpacity(thumbHover) : 0, dt, .1f);
+        bool showThumb = scroll.Enabled && expansion == 0 && (Scrolling || thumbHover || wheelTarget.HasValue);
+        thumb = Ease(thumb, showThumb ? InkOpacity(Scrolling || thumbHover) : 0, dt, .1f);
         return true;
+    }
+
+    void HoldScroll() => wheelUntil = now + Math.Clamp(host.Prefs.FlyoutReturnSec, .5, 30);
+
+    void DragScroll(float y)
+    {
+        // The pointer owns the viewport during capture. Resume automatic
+        // following only after release and the configured return delay.
+        listY = scroll.Drag(y + boxHeight, thumbGrab);
+        wheelTarget = listY;
+        HoldScroll();
     }
 
     protected override void OnMouseWheel(int delta)
     {
-        if (!IsOpen || delta == 0 || rows.Count == 0 || expanded || boxHeight < 1) return;
+        if (!IsOpen || delta == 0 || !CanScroll || Scrolling || Dragging) return;
         if (!NativeSurfaceInterop.GetCursorPos(out var p)) return;
         var origin = FramePosition;
+        float x = (p.X - origin.X) / (Scale * fit);
         float y = (p.Y - origin.Y) / (Scale * fit) - playerY;
-        if (y < -boxHeight || y >= 0) return;
-        float min = rows[Math.Min(2, rows.Count - 1)].Center - rows[^1].Center;
-        float target = Math.Clamp((wheelTarget ?? followY) + Math.Sign(delta) * Step, min, 0);
+        if (x < 0 || x >= PanelWidth || y < -boxHeight || y >= 0) return;
+        float target = scroll.Wheel(wheelTarget ?? listY, delta, Step);
         wheelTarget = target == followY ? null : target;
-        wheelUntil = now + Math.Clamp(host.Prefs.FlyoutReturnSec, .5, 30);
+        HoldScroll();
     }
 
     void DrawLyrics(SKCanvas canvas)
@@ -243,8 +262,8 @@ internal sealed partial class NativeLyricsFlyout
         canvas.Restore();
         if (thumb > .005f)
         {
-            float w = thumbHover ? 2.5f : GlyphGlow.Stroke;
-            var rect = SKRect.Create(Box - 2 - w, thumbY, w, thumbH);
+            float w = thumbHover || Scrolling ? 2.5f : GlyphGlow.Stroke;
+            var rect = SKRect.Create(Box - 2 - w, scroll.Top(listY), w, scroll.ThumbHeight);
             if (host.Prefs.Glow)
             {
                 var pulse = GlyphGlow.At(level, true, beat);

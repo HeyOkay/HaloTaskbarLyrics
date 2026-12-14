@@ -55,6 +55,8 @@ internal sealed partial class NativeSkiaMenu
             return;
         }
         AudioResponseChecks.Run();
+        LoopChecks.Run();
+        LyricScrollChecks.Run();
         StartWash.CheckMasks();
         CheckHiddenBackdrop();
         foreach (string language in new[] { "ru", "en" })

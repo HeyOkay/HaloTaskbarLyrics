@@ -7,7 +7,7 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Lyric }
+    enum Target { None, Cover, Share, Progress, Shuffle, Previous, Play, Next, Repeat, Scroll, Lyric }
     readonly (Target Button, float X, float Y)[] Buttons =
     [
         (Target.Share, 352, 34), (Target.Shuffle, 107, 110), (Target.Previous, 145, 110),
@@ -44,7 +44,8 @@ internal sealed partial class NativeLyricsFlyout
     double fraction, dragFraction;
     float knob;
     double? holdFraction;
-    double seekUntil, wantUntil, hoverSince;
+    double seekStarted, wantUntil, hoverSince;
+    int seekVersion;
 
     MediaControlsInfo Controls => host.Snapshot?.Controls ?? MediaControlsInfo.None;
     bool Playing => wantPlaying ?? host.Snapshot?.Playing == true;
@@ -53,6 +54,9 @@ internal sealed partial class NativeLyricsFlyout
     bool Timeline => host.Snapshot is { HasTimeline: true } s && s.Track.Duration > TimeSpan.Zero;
     bool CanSeek => Timeline && Controls.CanSeek;
     bool Dragging => pressed == Target.Progress;
+    bool Scrolling => pressed == Target.Scroll;
+    bool CanScroll => scroll.Enabled && !expanded && expansion == 0 && boxHeight >= Box - 1 &&
+        lines == host.Lines && Timeline && !float.IsNaN(listY);
     static double FractionAt(float x) => Math.Clamp((x - BarLeft) / (double)BarWidth, 0, 1);
     float InkOpacity(bool hot) => hot ? 1 : (float)GlyphGlow.RingInkOpacity(Light);
 
@@ -65,6 +69,7 @@ internal sealed partial class NativeLyricsFlyout
         Target.Next => Controls.CanNext,
         Target.Repeat => Controls.CanRepeat,
         Target.Progress or Target.Lyric => CanSeek,
+        Target.Scroll => CanScroll,
         _ => true
     };
 
@@ -73,6 +78,8 @@ internal sealed partial class NativeLyricsFlyout
         index = -1;
         if (!IsOpen) return Target.None;
         if (CoverBounds.Contains(x, y)) return Target.Cover;
+        if (CanScroll && x >= Pad + Box - 12 && x < Pad + Box + 3 && y >= -boxHeight && y < 0)
+            return Target.Scroll;
         if (y < 0 && y >= -boxHeight && x >= Pad && x < Pad + Box && !expanded && CanSeek &&
             lines == host.Lines && rows.Count != 0)
         {
@@ -91,16 +98,17 @@ internal sealed partial class NativeLyricsFlyout
     }
 
     protected override int CursorAt(float x, float y) =>
-        Hit(x / fit, y / fit - playerY, out _) is Target.Cover or Target.Progress or Target.Lyric
+        Scrolling || Dragging || Hit(x / fit, y / fit - playerY, out _) is Target.Cover or Target.Progress or Target.Lyric or Target.Scroll
             ? 32649 : NativeSurfaceCursor.Arrow;
 
     protected override void OnMouseMove(float x, float y)
     {
         x /= fit;
         y = y / fit - playerY;
-        thumbHover = thumb > .05f && x >= Pad + Box - 16 && y < 0 && y >= -boxHeight;
-        if (Dragging) dragFraction = FractionAt(x);
+        if (Scrolling) { DragScroll(y); return; }
+        if (Dragging) { dragFraction = FractionAt(x); return; }
         var hit = Hit(x, y, out _);
+        thumbHover = hit == Target.Scroll;
         if (hit != hover) { hoverSince = now; inputUntil = now + .3; }
         hover = hit;
     }
@@ -118,6 +126,12 @@ internal sealed partial class NativeLyricsFlyout
         if (pressed == Target.None) return;
         hover = pressed;
         if (Dragging) dragFraction = FractionAt(x / fit);
+        if (Scrolling)
+        {
+            float local = y / fit - playerY;
+            thumbGrab = scroll.Grab(local + boxHeight, listY);
+            DragScroll(local);
+        }
         SetCapture(Handle);
     }
 
@@ -131,9 +145,16 @@ internal sealed partial class NativeLyricsFlyout
     {
         inputUntil = now + .6;
         var before = pressed;
+        if (before == Target.None || GetCapture() != Handle) { ReleasePress(); return; }
         ReleasePress();
         if (!IsOpen || !Enabled(before)) return;
-        if (before == Target.Progress) { Seek(FractionAt(x / fit)); return; }
+        if (before is Target.Progress or Target.Scroll)
+        {
+            if (before == Target.Scroll) DragScroll(y / fit - playerY);
+            else Seek(FractionAt(x / fit));
+            OnMouseMove(x, y);
+            return;
+        }
         if (Hit(x / fit, y / fit - playerY, out var index) != before) return;
         switch (before)
         {
@@ -144,10 +165,7 @@ internal sealed partial class NativeLyricsFlyout
             case Target.Lyric when index == pressLine && lines != null:
                 var position = lines[index].Time - host.TrackOffset;
                 if (position <= host.Snapshot!.Track.Duration)
-                {
-                    wheelTarget = null;
                     Seek(Math.Max(0, position / host.Snapshot.Track.Duration), index);
-                }
                 break;
             case Target.Share: Share(); break;
             case Target.Previous: Command(host.Media.PreviousAsync); break;
@@ -179,10 +197,11 @@ internal sealed partial class NativeLyricsFlyout
     void Seek(double value, int index = -1)
     {
         var position = host.Snapshot!.Track.Duration * value;
+        wheelTarget = null;
         seekLine = index;
-        seekUntil = now + 2.5;
+        seekStarted = now;
         holdFraction = value;
-        Command(() => host.Media.SeekAsync(position));
+        Command(() => host.Media.SeekAsync(position), ++seekVersion);
     }
 
     void PlayPause()
@@ -193,19 +212,21 @@ internal sealed partial class NativeLyricsFlyout
         Command(() => host.Media.PlayPauseAsync(wasPlaying));
     }
 
-    async void Command(Func<Task<bool>> send)
+    async void Command(Func<Task<bool>> send, int? seek = null)
     {
         int request = coverRequest;
         wantUntil = now + 2;
         try
         {
-            if (!await send() && request == coverRequest) ResetPending();
-            await Task.Delay(250);
+            bool accepted = await send();
+            if (seek.HasValue && seek != seekVersion) return;
+            if (!accepted && request == coverRequest) ResetPending();
+            if (!seek.HasValue) await Task.Delay(250);
             if (!App.Exiting) host.RefreshMediaSoon();
         }
         catch (Exception ex)
         {
-            if (request == coverRequest) ResetPending();
+            if (request == coverRequest && (!seek.HasValue || seek == seekVersion)) ResetPending();
             Diag.Write("Flyout command: " + ex.Message);
         }
     }
@@ -241,11 +262,19 @@ internal sealed partial class NativeLyricsFlyout
             wantRepeat = null;
         }
         fraction = Timeline ? Math.Clamp(host.Position / host.Snapshot!.Track.Duration, 0, 1) : 0;
-        if (holdFraction is double held)
+        if (holdFraction is double held && Timeline)
         {
-            if (now >= seekUntil || Math.Abs(fraction - held) < .01f) holdFraction = null;
-            else fraction = held;
+            // Advance the local preview until the media session catches up.
+            // A percentage tolerance can swallow short seeks on long tracks.
+            double elapsed = now - seekStarted;
+            var snapshot = host.Snapshot!;
+            double duration = snapshot.Track.Duration.TotalSeconds;
+            double preview = Math.Min(1, held + (Playing ? elapsed * snapshot.Rate / duration : 0));
+            if (elapsed >= 2.5 || Math.Abs(fraction - preview) * duration < .4)
+                holdFraction = null;
+            else fraction = preview;
         }
+        else holdFraction = null;
         knob = Ease(knob, Dragging ? 1 : 0, dt, .06f);
     }
 

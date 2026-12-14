@@ -9,6 +9,7 @@ namespace TaskbarLyrics;
 internal sealed class Win32Loop : SynchronizationContext
 {
     const uint WakeMessage = 0x8000 + 123;
+    const uint RemoveInput = 1 | (0x0407u << 16); // PM_REMOVE | PM_QS_INPUT
     readonly uint thread = GetCurrentThreadId();
     readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> queue = new();
     int pending;
@@ -48,13 +49,24 @@ internal sealed class Win32Loop : SynchronizationContext
                 DispatchMessageW(ref msg);
                 continue;
             }
-            Interlocked.Exchange(ref pending,0);
-            for (int i=0; i<32 && !stopped && queue.TryDequeue(out var item); i++)
+            // A timer may post its next frame while this one is presenting.
+            // Always return to USER between callbacks. Posted wakes otherwise
+            // outrank hardware input and can starve it indefinitely at 240 Hz.
+            if (queue.TryDequeue(out var item))
             {
                 try { item.Callback(item.State); }
                 catch(Exception e) { App.Log(e.ToString()); }
             }
+            Interlocked.Exchange(ref pending,0);
             if (!queue.IsEmpty) Signal();
+            // Bound the input burst too, so continuous motion cannot starve
+            // painting. PeekMessage also dispatches pending sent messages.
+            for (int i=0; i<16 && !stopped && PeekMessageW(out msg,0,0,0,RemoveInput); i++)
+            {
+                if (msg.Id == 0x12) { stopped=true; break; }
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+            }
         }
         stopped = true;
         SetSynchronizationContext(null);
