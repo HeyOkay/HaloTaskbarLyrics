@@ -121,6 +121,10 @@ public sealed partial class MainWindow : Window
         settings.ColorValuesChanged += ColorsChanged;
         Activated += (_, e) =>
         {
+#if NATIVE_LYRICS_UI
+            // Accept and Cancel already return a fresh settings snapshot.
+            if (fontWindow != null) return;
+#endif
             if (!closing && e.WindowActivationState != WindowActivationState.Deactivated) send(new());
         };
         Closed += (_, _) =>

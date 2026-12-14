@@ -29,7 +29,14 @@ public sealed partial class MainWindow
         var presenter = (OverlappedPresenter)app.Presenter;
         presenter.SetBorderAndTitleBar(true, false);
         presenter.IsMaximizable = presenter.IsMinimizable = presenter.IsResizable = false;
-        presenter.IsAlwaysOnTop = true;
+        // Stay above Settings only. A topmost, unowned window may leave a
+        // different application between the picker and its disabled owner.
+        const int GWLP_HWNDPARENT = -8;
+        if (SetWindowLongPtrW(handle, GWLP_HWNDPARENT, hwnd) == 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            if (error != 0) throw new System.ComponentModel.Win32Exception(error);
+        }
         int round = 2, noBorder = unchecked((int)0xfffffffe);
         SetPickerAttribute(handle, 33, ref round, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
         SetPickerAttribute(handle, 34, ref noBorder, sizeof(int)); // DWMWA_BORDER_COLOR

@@ -20,6 +20,15 @@ public sealed partial class MainWindow
     [DllImport("user32.dll")]
     static extern bool EnableWindow(nint window, bool enabled);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern nint SetWindowLongPtrW(nint window, int index, nint value);
+
+    [DllImport("user32.dll")]
+    static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern nint SetActiveWindow(nint window);
+
     void PickFont()
     {
         if (fontWindow != null) { fontWindow.Activate(); return; }
@@ -28,8 +37,8 @@ public sealed partial class MainWindow
         {
             var failed = fontWindow;
             fontWindow = null;
-            failed?.Close();
             EnableWindow(hwnd, true);
+            failed?.Close();
             if (!closing) ApplyState(state with { Error = ex.Message });
         }
     }
@@ -71,6 +80,10 @@ public sealed partial class MainWindow
             {
                 if (!closing && fontWindow == pickerWindow)
                 {
+                    // Give Windows an enabled owner before hiding the active
+                    // popup. Never pull Settings forward after an Alt+Tab.
+                    EnableWindow(hwnd, true);
+                    if (GetForegroundWindow() == pickerHandle) SetActiveWindow(hwnd);
                     try { appWindow.Hide(); }
                     finally { pickerWindow.Close(); }
                 }
@@ -255,13 +268,12 @@ public sealed partial class MainWindow
             fontWindow = null;
             if (closing) return;
             if (!accepted) send(new("fontCancel"));
-            EnableWindow(hwnd, true);
-            Activate();
+            EnableWindow(hwnd, true); // Also covers a direct close outside Dismiss.
         };
         Closed += ClosePicker;
         Load();
-        EnableWindow(hwnd, false);
         pickerWindow.Activate();
+        EnableWindow(hwnd, false);
     }
 }
 #endif
