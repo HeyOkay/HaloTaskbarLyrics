@@ -165,12 +165,17 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                     mask.DrawGlow(canvas, x, y, scale, palette, line.Fill, phase, glow,
                         SungGlow.Opacity * fade * alpha, line.Fresh);
                 }
-                else if (!prefs.Glow && age >= .42 && !exit)
+                else if (!prefs.Glow && age >= .42 && (!exit || line.Slow))
                 {
                     ink.Color = (host.Light ? SKColors.White : SKColors.Black).WithAlpha(Alpha(.55 * alpha));
                     ink.ImageFilter = Blur(8 * scale);
                     mask.Draw(canvas, x, y, ink);
                     ink.ImageFilter = null;
+                }
+                if (line.Slow && (!letters || age >= 1.16))
+                {
+                    mask.Dissolve(canvas, x, y, scale, blur, sung, alpha);
+                    return;
                 }
                 using var gradient = palette.Fill(x, mask.Width, line.Fill, sung, dim);
                 ink.Shader = gradient;

@@ -8,6 +8,7 @@ internal static class CoverageChecks
         ControlGlowChecks.Run();
         CheckMovingHue();
         CheckLyricEntrance();
+        CheckDissolve();
         using var paint=new SKPaint { IsAntialias=true,Color=SKColors.White,StrokeWidth=1.25f };
         using var outline=new SmoothOutline();
         using var ink=new SmoothInk();
@@ -89,6 +90,49 @@ internal static class CoverageChecks
             }
         }
         Console.WriteLine("OK native ring area, grayscale type, cached glyphs, lyric masks and glow falloff at 100–300% DPI");
+    }
+
+    static unsafe void CheckDissolve()
+    {
+        // A four-second rest at 240 Hz must cross small blur radii without
+        // snapping a whole stroke from sharp to blurred in one frame.
+        const float scale = 1.25f;
+        using var mask = SmoothInk.Alpha(44, 24);
+        mask.Erase(SKColors.Transparent);
+        using (var ink = new SKPaint { Color = SKColors.White })
+        using (var c = new SKCanvas(mask))
+        {
+            c.DrawRect(5, 5, 2, 14, ink);
+            c.DrawRect(17, 7, 13, 3, ink);
+        }
+        using var dissolve = new LyricDissolve(mask, scale);
+        using var bitmap = new SKBitmap(96, 60, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bitmap);
+        var previous = new byte[bitmap.Width * bitmap.Height];
+        int peak = 0;
+        for (int i = 0; i <= 960; i++)
+        {
+            float t = (float)(.5 - .5 * Math.Cos(Math.PI * i / 960));
+            canvas.Clear(SKColors.Transparent);
+            canvas.Save();
+            canvas.Translate(24, 30 - 3.6f * scale * t);
+            canvas.Scale(1 - .03f * t);
+            dissolve.Draw(canvas, 0, 0, 6 * scale * t, SKColors.White, 1 - t);
+            canvas.Restore();
+            canvas.Flush();
+            byte* pixels = (byte*)bitmap.GetPixels();
+            for (int p = 0; p < previous.Length; p++)
+            {
+                byte alpha = pixels[4 * p + 3];
+                if (i > 0) peak = Math.Max(peak, Math.Abs(alpha - previous[p]));
+                previous[p] = alpha;
+            }
+            if (i == 0 && previous[30 * bitmap.Width + 29] != 255)
+                throw new Exception("Dissolve changed the initial stroke");
+        }
+        if (peak > 6 || previous.Any(a => a != 0))
+            throw new Exception($"Discontinuous lyric dissolve, peak alpha change {peak}");
+        Console.WriteLine($"OK continuous taskbar dissolve at 240 Hz, peak alpha change {peak}");
     }
 
     static void CheckLyricEntrance()

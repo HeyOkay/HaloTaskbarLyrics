@@ -14,6 +14,7 @@ internal sealed partial class LyricMask : IDisposable
     readonly List<(SKRect Source, int Left)> _parts = [];
     SKBitmap? _letters;
     LyricGlow? glow;
+    LyricDissolve? dissolve;
     internal float Width { get; }
 
     internal LyricMask(string text, SKTypeface face, float sizeDip, float scale, float available, bool animate)
@@ -139,6 +140,13 @@ internal sealed partial class LyricMask : IDisposable
             (float)fresh, LyricGlow.Trail(_size));
     }
 
+    internal void Dissolve(SKCanvas canvas, float x, float centerY, float scale, double radius,
+        SKColor sung, double opacity)
+    {
+        dissolve ??= new LyricDissolve(_mask, scale);
+        dissolve.Draw(canvas, x - _pad, centerY, (float)(radius * scale / 3), sung, opacity);
+    }
+
     internal void Draw(SKCanvas canvas, float x, float centerY, SKPaint paint)
     {
         var rect = SKRect.Create(x - _pad, centerY - _mask.Height / 2f, _mask.Width, _mask.Height);
@@ -171,6 +179,7 @@ internal sealed partial class LyricMask : IDisposable
     public void Dispose()
     {
         glow?.Dispose();
+        dissolve?.Dispose();
         _letters?.Dispose();
         _mask.Dispose();
     }
