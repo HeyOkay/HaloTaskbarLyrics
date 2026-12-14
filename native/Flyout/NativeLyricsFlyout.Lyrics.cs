@@ -8,10 +8,10 @@ internal sealed partial class NativeLyricsFlyout
 {
     const float TextSize = 21, NormalScale = 18f / TextSize, TextWidth = 332, Step = 46;
     readonly record struct Part(string Text, float Start, float Width, int FirstLetter);
-    sealed class Row(float top, float height, float width, Part[] parts)
+    sealed class Row(float top, float height, float width, Part[] parts, int letters)
     {
         internal readonly Part[] Parts = parts;
-        internal readonly int Letters = Math.Max(1, parts.Sum(p => VisibleCount(p.Text)));
+        internal readonly int Letters = Math.Max(1, letters);
         internal readonly float Width = Math.Max(1, width), Center = top + height / 2, Bottom = top + height;
         internal float Opacity = .3f;
         internal double LeftAt = double.NegativeInfinity;
@@ -32,7 +32,13 @@ internal sealed partial class NativeLyricsFlyout
     static float Measure(string text, SKTypeface face, float size) =>
         NativeSurfaceText.Measure(text, face, size, "Segoe UI");
 
-    static int VisibleCount(string text) => text.Count(c => !char.IsWhiteSpace(c) && !char.IsLowSurrogate(c));
+    static int VisibleCount(string text)
+    {
+        int count = 0;
+        for (int i = 0; i < text.Length; i += StringInfo.GetNextTextElementLength(text, i))
+            if (!char.IsWhiteSpace(text[i])) count++;
+        return count;
+    }
 
     // Break only at grapheme boundaries. The same shaped widths determine
     // wrap, centering, glow and the sung fraction over successive lines.
@@ -91,7 +97,7 @@ internal sealed partial class NativeLyricsFlyout
                 text = text[end..].TrimStart();
             }
             float height = Math.Max(Step, leading * parts.Count + 10);
-            rows.Add(new Row(top, height, width, [.. parts]));
+            rows.Add(new Row(top, height, width, [.. parts], order));
             top += height;
         }
     }

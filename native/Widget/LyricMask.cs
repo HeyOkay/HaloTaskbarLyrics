@@ -146,24 +146,21 @@ internal sealed partial class LyricMask : IDisposable
     }
 
     internal void Letters(SKCanvas canvas, float x, float y, SKPaint ink, SKPaint dim,
-        double ageMs, bool rise, float scale)
+        double age, bool rise, float scale)
     {
         if (_parts.Count == 0) { Draw(canvas, x, y, ink); return; }
-        double step = Math.Min(rise ? 45 : 35, (rise ? 700d : 500d) / Math.Max(1, _parts.Count));
-        double duration = rise ? 420 : 460;
+        var wave = new LetterWave(_parts.Count, rise);
         var color = dim.Color;
         for (int i = 0; i < _parts.Count; i++)
         {
-            double elapsed = ageMs - (rise ? 40 : 60) - i * step;
-            if (elapsed < 0) break;
-            double t = Math.Clamp(1 - elapsed / duration, 0, 1);
-            float motion = (float)(t * t * t - t * Math.Sin(Math.PI * t) * (rise ? .25 : .15));
-            float dx = rise ? 0 : -3 * scale * motion;
+            var (motion, reveal, settled) = wave.At(age, i);
+            if (reveal == 0) break;
+            float dx = rise ? 0 : -3 * scale * (1 - reveal);
             float dy = motion * (rise ? Math.Max(6 * scale, _size * .6f) : 8 * scale);
             var (part, left) = _parts[i];
             var dest = SKRect.Create(x - _pad + left + dx, y - _mask.Height / 2f + dy, part.Width, part.Height);
-            dim.Color = color.WithAlpha((byte)(color.Alpha * Math.Min(1, elapsed / (rise ? 220 : 280))));
-            SmoothInk.Blit(canvas,_letters ?? _mask,part,dest,elapsed >= duration ? ink : dim);
+            dim.Color = color.WithAlpha((byte)(color.Alpha * reveal));
+            SmoothInk.Blit(canvas,_letters ?? _mask,part,dest,settled ? ink : dim);
         }
         dim.Color = color;
     }

@@ -42,7 +42,7 @@ internal sealed partial class NativeLyricsFlyout
         ink.Shader = fillShader;
         ink.Color = Alpha(fillShader != null ? SKColors.White : fade >= 1 ? foreground : color, opacity);
         ink.MaskFilter = Blur(blur);
-        if (current && age < 1.2f && (host.Prefs.LetterFx || age < duration + .2f))
+        if (current && age < (host.Prefs.LetterFx ? LetterWave.Window : duration + .2f))
             AnimatePart(canvas, part, x, y, age, duration, blur, row, fillShader);
         else smoothInk.Draw(canvas, part.Text, lyricsFace, TextSize, x, y, ink,
             Scale * fit * (current ? 1 : NormalScale));
@@ -75,25 +75,24 @@ internal sealed partial class NativeLyricsFlyout
         var original = ink.Color;
         bool rise = host.Prefs.LetterStyle == "rise";
         int order = part.FirstLetter;
-        float step = Math.Min(rise ? .045f : .035f, (rise ? .7f : .5f) / row.Letters);
+        var wave = new LetterWave(row.Letters, rise);
         foreach (var (glyph, position) in LetterLayout(part))
         {
             if (string.IsNullOrWhiteSpace(glyph)) continue;
             float u = Unit(position / Math.Max(1, part.Width));
             float t = Unit((age - .2f * u) / duration);
-            float motion = 0;
+            float motion = 0, drift = 0;
             if (host.Prefs.LetterFx)
             {
-                float elapsed = age - (rise ? .04f : .06f) - order++ * step;
-                float remaining = 1 - Unit(elapsed / (rise ? .42f : .46f));
-                motion = Back(remaining, rise ? .25f : .15f);
-                float reveal = Unit(elapsed / (rise ? .22f : .28f));
-                ink.Shader = remaining > 0 ? null : fillShader;
-                ink.Color = remaining > 0 ? Alpha(foreground.WithAlpha(97), row.Opacity * (.65f + .35f * reveal)) : original;
+                var sample = wave.At(age, order++);
+                motion = sample.Offset;
+                if (!rise) drift = 3 * (1 - sample.Reveal);
+                ink.Shader = sample.Settled ? fillShader : null;
+                ink.Color = sample.Settled ? original : Alpha(foreground.WithAlpha(97), row.Opacity * (.65f + .35f * sample.Reveal));
             }
             float radius = 2 + 4f / 3 * Unit((u - .25) / .75);
             ink.MaskFilter = Blur(Math.Max(blur, radius * (1 - MathF.Sin(MathF.PI * .5f * t))));
-            smoothInk.Draw(canvas, glyph, lyricsFace, TextSize, x + position - (rise ? 0 : 3 * motion),
+            smoothInk.Draw(canvas, glyph, lyricsFace, TextSize, x + position - drift,
                 y + (rise ? .6f * TextSize : 8) * motion, ink, Scale * fit);
         }
         ink.Color = original;

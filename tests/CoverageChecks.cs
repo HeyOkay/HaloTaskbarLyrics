@@ -7,6 +7,7 @@ internal static class CoverageChecks
     {
         ControlGlowChecks.Run();
         CheckMovingHue();
+        CheckLetterWave();
         using var paint=new SKPaint { IsAntialias=true,Color=SKColors.White,StrokeWidth=1.25f };
         using var outline=new SmoothOutline();
         using var ink=new SmoothInk();
@@ -71,7 +72,7 @@ internal static class CoverageChecks
                 c.Clear(SKColors.Transparent);
                 c.Translate(64,64);
                 paint.Shader=gradient;
-                if(individual) active.Letters(c,-18,0,paint,paint,1150,false,1);
+                if(individual) active.Letters(c,-18,0,paint,paint,1.15,false,1);
                 else active.Draw(c,-18,0,paint);
                 paint.Shader=null;
                 c.ResetMatrix();
@@ -88,6 +89,38 @@ internal static class CoverageChecks
             }
         }
         Console.WriteLine("OK native ring area, grayscale type, cached glyphs, lyric masks and glow falloff at 100–300% DPI");
+    }
+
+    static void CheckLetterWave()
+    {
+        foreach (bool rise in new[] { false, true })
+        foreach (int count in new[] { 1, 8, 24, 60, 128 })
+        {
+            var wave = new LetterWave(count, rise);
+            int previousPeak = -1;
+            for (int i = 0; i < count; i++)
+            {
+                var previous = wave.At(0, i);
+                int peak = -1;
+                for (int ms = 1; ms <= 1200; ms++)
+                {
+                    var sample = wave.At(ms / 1000d, i);
+                    if (sample.Offset < previous.Offset && peak >= 0 || sample.Reveal < previous.Reveal)
+                        throw new Exception("Repeated letter bounce or reversed reveal");
+                    if (sample.Offset > previous.Offset && peak < 0)
+                    {
+                        peak = ms;
+                        if (Math.Abs(previous.Offset + .0625f) > .001f || previous.Reveal != 1)
+                            throw new Exception("Missing letter crest");
+                    }
+                    previous = sample;
+                }
+                if (peak <= previousPeak || wave.At(LetterWave.Window, i) != (0f, 1f, true))
+                    throw new Exception($"Letter wave timing at {i}/{count}");
+                previousPeak = peak;
+            }
+        }
+        Console.WriteLine("OK staggered letters, single smooth overshoot, final baseline for 1–128 glyphs");
     }
 
     static void CheckMovingHue()
