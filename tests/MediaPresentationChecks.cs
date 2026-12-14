@@ -47,6 +47,46 @@ internal static class MediaPresentationChecks
         Console.WriteLine("OK one-way label scroll, speed, wrap and edge fade at 100–200% DPI");
     }
 
+    static void CheckTrackLabel()
+    {
+        var line = new TrackLabel();
+        using var face = SKTypeface.FromFamilyName("Segoe UI");
+        using var paint = new SKPaint { IsAntialias = true };
+        using var raster = new SmoothInk();
+        using var frame = new SKBitmap(300,60);
+        using var canvas = new SKCanvas(frame);
+        canvas.Scale(1.25f);
+        var layout = new LabelScroll(10,13,150,90);
+        byte[] At(double now)
+        {
+            line.Advance(now);
+            canvas.Clear(SKColors.Transparent);
+            line.Draw(canvas,raster,face,28,SKColors.White,paint,1.25f);
+            canvas.Flush();
+            Check(paint.BlendMode == SKBlendMode.SrcOver && paint.Shader == null, "Label paint restored");
+            return frame.Bytes;
+        }
+        line.Set("First title",layout,0);
+        var first = At(0);
+        line.Set("New song",layout,1);
+        Check(first.SequenceEqual(At(1)), "Old label still visible on the first frame");
+        var half = At(1.16);
+        line.Set("New song",layout,1.16);
+        Check(half.SequenceEqual(At(1.16)), "Duplicate update does not restart fade");
+        var second = At(1.33);
+        Check(!first.SequenceEqual(second) && first.Max() > 200 && second.Max() > 200 &&
+            half.Select((v,i) => Math.Abs(2*v - first[i] - second[i])).Max() <= 4,
+            "Midpoint blends both glyph masks without a black frame");
+        line.Set("Third",layout,2);
+        var middle = At(2.08);
+        line.Set("Fourth",layout,2.08);
+        Check(middle.SequenceEqual(At(2.08)), "Rapid change starts at current composite");
+        line.Clear();
+        line.Set("First title",layout,3);
+        Check(first.SequenceEqual(At(3)), "Reopen starts at full opacity");
+        Console.WriteLine("OK title dissolve, constant brightness, rapid skips and duplicate metadata");
+    }
+
     static void CheckDissolve()
     {
         static CoverArt Art(SKColor color, int height = 80)
@@ -166,13 +206,37 @@ internal static class MediaPresentationChecks
 
     static void CheckPlayers()
     {
+        var arrow = new TrayChevron();
+        Check(!arrow.Advance(false, 0) && arrow.Advance(true, 1) && arrow.Angle == 0 &&
+            arrow.Advance(true, 1 + .25 * .33125) && Math.Abs(arrow.Angle - 90) < .01 &&
+            arrow.Advance(true, 1.25) && arrow.Angle == 180 && !arrow.Advance(true, 2), "Tray rotation and key spline");
+        arrow.Advance(false, 3);
+        arrow.Advance(false, 3.08);
+        float halfway = arrow.Angle;
+        Check(halfway is > 0 and < 180 && arrow.Advance(true, 3.09) && arrow.Angle == halfway &&
+            arrow.Advance(true, 3.35) && arrow.Angle == 180, "Quick reversal starts from rendered angle");
+        Console.WriteLine("OK tray chevron 250ms spline, both directions, interrupted rotation");
         Check(SourceCaption.Rows("Яндекс Музыка",null) == ("Яндекс","Музыка") &&
             SourceCaption.Rows("Apple Music",null) == ("Apple","Music") &&
             SourceCaption.Rows("Spotify",null) == ("","Spotify") &&
             SourceCaption.Rows("Chrome","VK Music") == ("VK Music","Chrome") &&
             SourceCaption.Rows("Яндекс Браузер","VK Музыка") == ("VK Музыка","Яндекс Браузер"),
             "Right column retains both website and browser, or splits a two-word app");
-        Console.WriteLine("OK two-line source captions");
+        SourceCaption caption = new();
+        var known = caption.Resolve("Chrome","VK Music",1,1);
+        Check(caption.Resolve("Chrome",null,1,2) == known &&
+            caption.Resolve("Chrome",null,1,2.062) == known &&
+            caption.Resolve("Chrome","VK Music",1,2.1) == known && !caption.Expired(3),
+            "The VK row never drops during a 62ms gap");
+        Check(caption.Resolve("Chrome",null,1,4) == known &&
+            caption.Resolve("Chrome",null,1,4.35) == known && caption.Expired(4.41) &&
+            caption.Resolve("Chrome",null,1,4.41) == ("","Chrome"), "Missing site expires without renewal");
+        caption.Resolve("Chrome","VK Music",1,5);
+        Check(caption.Resolve("Chrome",null,2,5.01) == ("","Chrome"), "Explicit choice bypasses the display hold");
+        caption.Resolve("Chrome","VK Music",2,6);
+        Check(caption.Resolve("Chrome","YouTube",2,6.01) == ("YouTube","Chrome") &&
+            caption.Resolve("Apple Music",null,2,6.02) == ("Apple","Music"), "A known service or player updates immediately");
+        Console.WriteLine("OK two-line source captions and transient missing services");
         var a = new MediaWatcher.Player(null!, "Chrome", "Same song", false, false, "Artist");
         var b = a with { Selected = true, Playing = true };
         var other = a with { Source = "Spotify.exe" };
@@ -228,6 +292,7 @@ internal static class MediaPresentationChecks
     {
         CheckTrackChange();
         CheckLabelScroll();
+        CheckTrackLabel();
         CheckDissolve();
         CheckPlayers();
         CheckYouTube();

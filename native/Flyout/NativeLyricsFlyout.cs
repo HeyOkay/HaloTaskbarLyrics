@@ -117,6 +117,10 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         letters.Clear();
         lines = null;
         covers.Suspend(track);
+        titleLabel.Clear();
+        artistLabel.Clear();
+        chevron = default;
+        sourceCaption = default;
         track = null;
         coverProgress = expansion = boxHeight = thumb = knob = lyricAlpha = 0;
         holdUntil = toastUntil = inputUntil = 0;
@@ -140,6 +144,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         textFace.Dispose();
         titleFace.Dispose();
         icons.Dispose();
+        arrowPath?.Dispose();
         ink.Dispose();
         smoothInk.Dispose();
         outline.Dispose();
@@ -183,9 +188,8 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         glowLevel = pulse.Glow;
         glowSeconds = NativeWidget.GlowSeconds;
         UpdateTrack(opening);
-        float previousArtist = artistOffset, previousTitle = titleOffset;
-        artistOffset = artistScroll.Offset(now - labelsSince);
-        titleOffset = titleScroll.Offset(now - labelsSince);
+        bool labelsMoving = titleLabel.Advance(now) | artistLabel.Advance(now);
+        bool arrowMoving = chevron.Advance(choosing, now);
         if (choosing && !loadingPlayers && now >= refreshPlayersAt) RefreshPlayers();
         UpdatePlayer(dt);
         coverProgress = Unit(coverProgress + (expanded ? 1 : -1) * dt / .42);
@@ -200,10 +204,10 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
         // cadence during a transition, scrub, hover or scroll return.
-        bool moving = opening || artistOffset != previousArtist || titleOffset != previousTitle ||
+        bool moving = opening || labelsMoving || arrowMoving ||
             host.Snapshot?.Playing == true || level > .001f ||
             pressed != Target.None || now < inputUntil || now < toastUntil + .1 ||
-            covers.Moving || now < trackSince + .4 || now < lineChanged + 1.3 ||
+            covers.Moving || now < lineChanged + 1.3 ||
             now < wheelUntil + 1 || boxHeight != target || coverProgress != (expanded ? 1 : 0) ||
             lyricAlpha is > 0 and < 1;
         if (moving || now - lastPaint >= (host.Prefs.Glow ? .05 : .25))

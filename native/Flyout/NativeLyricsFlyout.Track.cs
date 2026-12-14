@@ -15,18 +15,17 @@ internal sealed partial class NativeLyricsFlyout
         videoLoad?.Dispose();
         videoLoad = null;
     }
-    double trackSince, toastUntil;
-    string title = "", artist = "", sourceBottom = "", sourceTop = "", toast = "";
+    double toastUntil;
+    string sourceBottom = "", sourceTop = "", toast = "";
 
     void UpdateTrack(bool opening)
     {
         if (track == host.Track)
         {
-            if (opening || site != host.VideoPreview?.Site) UpdateSource();
+            if (opening || site != host.VideoPreview?.Site || sourceCaption.Expired(now)) UpdateSource();
             return;
         }
         track = host.Track;
-        trackSince = opening ? double.NegativeInfinity : now;
         ResetPending();
         ReleasePress();
         host.VideoPreview?.Observe();
@@ -226,13 +225,20 @@ internal sealed partial class NativeLyricsFlyout
     [DllImport("user32")] static extern nint SetClipboardData(uint format, nint handle);
     [DllImport("user32")] static extern bool CloseClipboard();
     MediaSite? site;
+    SourceCaption sourceCaption;
     void UpdateSource()
     {
         site = host.VideoPreview?.Site;
         var name = track == null ? "" : PlayerName(track.Source).Trim();
-        (sourceTop, sourceBottom) = name.Length == 0 ? ("", L.S("choosePlayer")) :
-            SourceCaption.Rows(name, site == null ? null : SiteName(site));
+        if (name.Length == 0)
+        {
+            sourceCaption = default;
+            (sourceTop, sourceBottom) = ("", L.S("choosePlayer"));
+        }
+        else (sourceTop, sourceBottom) = sourceCaption.Resolve(name, site == null ? null : SiteName(site),
+            host.Media.SelectionVersion, now);
         LayoutSource();
+        lastPaint = double.NegativeInfinity;
     }
 
     static string SiteName(MediaSite s) => (L.Lang, s.Name) switch

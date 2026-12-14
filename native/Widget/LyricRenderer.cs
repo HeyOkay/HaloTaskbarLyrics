@@ -9,7 +9,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
         internal readonly string Text = text;
         internal readonly double Entered = entered;
         internal double Fill, Left, Duration, Fresh;
-        internal bool Slow;
+        internal bool Slow, Caption;
         internal LyricMask? Mask;
         internal float Width, Scale;
         public void Dispose() { Mask?.Dispose(); Mask = null; Width = Scale = 0; }
@@ -70,7 +70,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                         outgoing.Dispose();
                         outgoing = null;
                     }
-                    if (!string.IsNullOrEmpty(caption)) current = new(caption, now) { Fill = 1 };
+                    if (!string.IsNullOrEmpty(caption)) current = new(caption, now) { Fill = 1, Caption = true };
                 }
             }
             source = lines;
@@ -140,7 +140,8 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
             outgoing.Dispose();
             outgoing = null;
         }
-        Animating = outgoing != null || current != null && seconds - current.Entered < 1.16;
+        Animating = outgoing != null || current != null &&
+            seconds - current.Entered < (current.Caption ? TaskbarTimeline.CaptionEntrance : 1.16);
         if (opacity <= 0 || available < 12 * scale || current == null && outgoing == null) return;
         if (outgoing != null) Draw(outgoing, true);
         if (current != null) Draw(current, false);
@@ -157,7 +158,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 {
                     line.Mask = new(line.Text, NativeFonts.Resolve(NativeSettings.DisplayFont(prefs), prefs.Bold),
                         (float)Math.Clamp(prefs.FontSize, 8, 96), scale, available - 2 * scale,
-                        prefs.LetterFx && seconds - line.Entered < 1.16);
+                        !line.Caption && prefs.LetterFx && seconds - line.Entered < 1.16);
                 }
                 catch (Exception ex)
                 {
@@ -170,17 +171,21 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
             float anchor = prefs.Align switch { "left" => 0, "right" => 1, _ => .5f };
             float x = MathF.Round(left + (available - mask.Width) * anchor);
             float y = MathF.Round(centerY);
-            bool letters = prefs.LetterFx;
+            bool letters = !line.Caption && prefs.LetterFx;
             double age = seconds - line.Entered;
-            double entering = Math.Pow(1 - Math.Clamp(age / .42, 0, 1), 3);
+            // Stop sharpening immediately when early vocals take over.
+            double introAge = (exit ? line.Left : seconds) - line.Entered;
+            double entering = line.Caption
+                ? 1 - TaskbarTimeline.DissolveAmount(introAge / TaskbarTimeline.CaptionEntrance)
+                : Math.Pow(1 - Math.Clamp(age / .42, 0, 1), 3);
             double progress = exit ? Math.Clamp((seconds - line.Left) / line.Duration, 0, 1) : 0;
-            double leaving = line.Slow ? .5 - .5 * Math.Cos(Math.PI * progress) : Math.Pow(progress, 3);
+            double leaving = line.Slow ? TaskbarTimeline.DissolveAmount(progress) : Math.Pow(progress, 3);
             double alpha = opacity * (1 - entering) * (1 - leaving);
             if (alpha < .003) return;
             double blurIn = letters ? 1 - Math.Sin(Math.Min(1, age / .56) * Math.PI / 2) : entering;
-            double blur = Math.Max(12 * blurIn, (line.Slow ? 18 : 12) * leaving);
-            float zoom = (float)(1 - (letters ? 0 : .06 * entering) - (line.Slow ? .03 : .06) * leaving);
-            float dy = (float)(((letters ? 0 : 9 * entering) - (line.Slow ? 3.6 : 9) * leaving) * scale);
+            double blur = Math.Max((line.Caption ? 18 : 12) * blurIn, (line.Slow ? 18 : 12) * leaving);
+            float zoom = (float)(1 - (letters ? 0 : line.Caption ? .03 : .06) * entering - (line.Slow ? .03 : .06) * leaving);
+            float dy = (float)(((letters ? 0 : line.Caption ? 3.6 : 9) * entering - (line.Slow ? 3.6 : 9) * leaving) * scale);
             canvas.Save();
             float pivot = x + mask.Width * anchor;
             canvas.Translate(pivot, y + dy);
@@ -204,11 +209,12 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                     try { mask.Draw(canvas, x, y, ink); }
                     finally { ink.ImageFilter = null; }
                 }
-                if (line.Slow && (!letters || age >= 1.16))
+                if ((line.Caption && (entering > 0 || exit)) || (line.Slow && (!letters || age >= 1.16)))
                 {
                     mask.Dissolve(canvas, x, y, scale, blur, sung, alpha);
                     return;
                 }
+                if (line.Caption) mask.ReleaseDissolve();
                 using var gradient = palette.Fill(x, mask.Width, line.Fill, sung, dim);
                 ink.Shader = gradient;
                 ink.Color = SKColors.White.WithAlpha(Alpha(alpha));

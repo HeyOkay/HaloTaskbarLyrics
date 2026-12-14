@@ -147,6 +147,12 @@ internal sealed partial class LyricMask : IDisposable
         dissolve.Draw(canvas, x - _pad, centerY, (float)(radius * scale / 3), sung, opacity);
     }
 
+    internal void ReleaseDissolve()
+    {
+        dissolve?.Dispose();
+        dissolve = null;
+    }
+
     internal void Draw(SKCanvas canvas, float x, float centerY, SKPaint paint)
     {
         var rect = SKRect.Create(x - _pad, centerY - _mask.Height / 2f, _mask.Width, _mask.Height);

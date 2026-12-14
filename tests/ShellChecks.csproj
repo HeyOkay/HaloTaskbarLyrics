@@ -28,6 +28,8 @@
     <Compile Include="../src/MediaWatcher.cs;../src/MediaPresentation.cs;../src/SourceIcon.cs" />
     <Compile Include="../native/Flyout/CoverArt.cs" />
     <Compile Include="../native/Flyout/CoverDissolve.cs" />
+    <Compile Include="../native/Flyout/TrackLabel.cs" />
+    <Compile Include="../native/Flyout/TrayChevron.cs" />
     <Compile Include="../native/YouTubeTab.cs;../native/Flyout/YouTubePreview.cs" />
     <Compile Include="../native/Widget/TaskbarTimeline.cs" />
     <Compile Include="../native/Widget/LyricDissolve.cs" />

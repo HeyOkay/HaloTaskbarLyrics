@@ -1,7 +1,29 @@
 namespace TaskbarLyrics;
 
-internal static class SourceCaption
+internal struct SourceCaption
 {
+    string? playerName, service;
+    int selection;
+    double until;
+
+    internal readonly bool Expired(double now) => until > 0 && now >= until;
+
+    // SMTC can report the new title a few frames before Chrome identifies
+    // the site. Hold only the display text, never an old URL or controller.
+    internal (string Top, string Bottom) Resolve(string player, string? site, int version, double now)
+    {
+        if (site == null && service != null && player == playerName && version == selection)
+        {
+            if (until == 0) until = now + .4;
+            if (now < until) return (service, player);
+        }
+        playerName = player;
+        service = site;
+        selection = version;
+        until = 0;
+        return Rows(player, site);
+    }
+
     internal static (string Top, string Bottom) Rows(string player, string? site)
     {
         if (!string.IsNullOrWhiteSpace(site)) return (site, player);

@@ -6,6 +6,10 @@ internal sealed class TaskbarTimeline
 {
     List<LyricLine>? source;
     int firstSung;
+    internal const double CaptionEntrance = 3;
+
+    internal static double DissolveAmount(double progress) =>
+        .5 - .5 * Math.Cos(Math.PI * Math.Clamp(progress, 0, 1));
 
     internal static bool IsRest(string text) => text.All(c =>
         char.IsWhiteSpace(c) || c is '♪' or '♫' or '♬' or '♩' || char.IsSurrogate(c));
@@ -14,7 +18,7 @@ internal sealed class TaskbarTimeline
     // vocals depends on the user's lyric offset and display lead.
     internal double? IntroFade(TimeSpan playback, TimeSpan lyricPosition)
     {
-        if (playback.TotalSeconds < 5 || source == null || firstSung < 0) return null;
+        if (playback.TotalSeconds < 10 || source == null || firstSung < 0) return null;
         double remaining = (source[firstSung].Time - lyricPosition).TotalSeconds;
         return remaining > 0 ? Dissolve(remaining, remaining) : 0;
     }
