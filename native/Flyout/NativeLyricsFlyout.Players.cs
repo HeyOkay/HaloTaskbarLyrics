@@ -293,10 +293,8 @@ internal sealed partial class NativeLyricsFlyout
         if (chromeIndex > 0 && list.Reveal > 0)
         {
             var group = new SKRect(Pad, list.GroupTop, Pad + Box, list.GroupBottom);
-            float groupAlpha = alpha * list.Reveal;
-            ink.Color = Alpha(foreground, groupAlpha * .04f);
+            ink.Color = Alpha(foreground, alpha * list.Reveal * .04f);
             canvas.DrawRoundRect(group, 12, 12, ink);
-            PickerBorder(canvas, group, Alpha(foreground, groupAlpha * .08f));
         }
 
         for (int i = 1; i <= choices.Length; i++)
@@ -328,19 +326,7 @@ internal sealed partial class NativeLyricsFlyout
                 PlayerListLayout.Start + Math.Min(playerScroll, list.Extent - VisiblePlayers) * step,
                 2, step * VisiblePlayers), 1, 1, ink);
         }
-        ink.Color = Alpha(foreground, alpha * .11f);
-        canvas.DrawRect(Pad, -pickerTop - 1, Box, 1 / (Scale * fit), ink);
         canvas.Restore();
-    }
-
-    void PickerBorder(SKCanvas canvas, SKRect bounds, SKColor color, float radius = 12)
-    {
-        ink.Color = color;
-        ink.Style = SKPaintStyle.Stroke;
-        ink.StrokeWidth = 1 / (Scale * fit);
-        bounds.Inflate(-ink.StrokeWidth / 2, -ink.StrokeWidth / 2);
-        canvas.DrawRoundRect(bounds, radius, radius, ink);
-        ink.Style = SKPaintStyle.Fill;
     }
 
     void DrawChoice(SKCanvas canvas, Choice? choice, int index, float center, float alpha)
@@ -366,8 +352,6 @@ internal sealed partial class NativeLyricsFlyout
             float tint = selected ? .12f : standalone * .04f;
             ink.Color = Alpha(selected ? accent : foreground, alpha * (tint + hot * .06f + down * .045f));
             canvas.DrawRoundRect(bounds, radius, radius, ink);
-            if (selected || standalone > 0)
-                PickerBorder(canvas, bounds, Alpha(selected ? accent : foreground, alpha * (selected ? .29f : .08f * standalone)), radius);
         }
         float left = Pad + (child ? TabIndent : 0) + down * 1.5f;
         const float right = PanelWidth - Pad - 22;
