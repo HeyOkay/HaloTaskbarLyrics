@@ -18,7 +18,6 @@ public sealed class LyricsService
     const int MaxRequests = 10;
 
     readonly Func<string> _lyricsFolder;
-    readonly Dictionary<string, LyricsResult?> _mem = new();
 
     internal sealed record CacheEntry(LyricsResult? Result, DateTimeOffset? MissAt);
 
@@ -38,24 +37,19 @@ public sealed class LyricsService
 
         // 1. Свои файлы — всегда первыми и без кэша, чтобы новый файл сразу подхватывался
         var folder = _lyricsFolder();
-        var local = await Task.Run(() => LocalLyrics.Find(folder, n), ct);
-        if (local != null) return local;
-
-        // 2. Кэш
         var key = t.Key;
-        if (!force)
+        var cached = await Task.Run(() =>
         {
-            if (_mem.TryGetValue(key, out var m)) return m;
-            if (ReadDisk(key) is { } e)
-            {
-                if (e.Result != null) return _mem[key] = e.Result;
-                if (e.MissAt is { } at && DateTimeOffset.Now - at < MissTtl) return _mem[key] = null;
-            }
-        }
+            var local = LocalLyrics.Find(folder, n);
+            if (local != null) return new CacheEntry(local, null);
+            // 2. Дисковый кэш читаем вместе с локальными файлами вне потока отрисовки.
+            return force ? null : ReadDisk(key);
+        }, ct);
+        if (cached?.Result != null) return cached.Result;
+        if (cached?.MissAt is { } at && DateTimeOffset.Now - at < MissTtl) return null;
 
         // 3. LRCLIB
         var r = await FetchAsync(t, n, ct);
-        _mem[key] = r;
         WriteDisk(key, new CacheEntry(r, r == null ? DateTimeOffset.Now : null));
         return r;
     }

@@ -47,7 +47,8 @@
     <TrimmerRootAssembly Include="HaloTaskbarLyrics.Settings" Condition="'$(SelfContained)' == 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(PublishAot)' == 'true'">
-    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="1048576" />
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="524288" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="6" />
     <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.ThreadsToKeepAlive" Value="4" />
   </ItemGroup>
   <Target Name="PublishXamlResources" AfterTargets="Publish">

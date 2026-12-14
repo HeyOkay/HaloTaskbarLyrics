@@ -1,21 +1,32 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using SkiaSharp;
+using static TaskbarLyrics.GlowRaster;
 
 namespace TaskbarLyrics;
 
 // Only the halo is filtered. Keep fractional coverage until the two Gaussian
 // layers are composited, then quantize once for the layered Win32 bitmap.
-internal sealed partial class LyricGlow : GlowRaster
+internal sealed partial class LyricGlow : IDisposable
 {
-    readonly float[] coverage;
-    readonly float[] fadeX;
+    readonly int pad, width, height, first, last;
+    readonly SKBitmap tile;
+    readonly byte[] coverage;
+    readonly float[] fadeX, narrow, wide;
+    readonly Vector4[] tintRow;
+    readonly float[] scratch;
+    [ThreadStatic] static float[]? sharedRows;
     static readonly SKSamplingOptions Linear = new(SKFilterMode.Linear);
 
     internal unsafe LyricGlow(SKBitmap mask, float scale)
-        : base(mask.Width, mask.Height, (int)Math.Ceiling(3.5 * SungGlow.FarRadius(1) * scale / 3), 4)
     {
-        coverage = new float[mask.Width * mask.Height];
+        pad = (int)Math.Ceiling(3.5 * SungGlow.FarRadius(1) * scale / 3);
+        width = mask.Width + 2 * pad;
+        height = mask.Height + 2 * pad;
+        tile = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        narrow = new float[pad + 1];
+        wide = new float[pad + 1];
+        tintRow = new Vector4[mask.Width];
         fadeX = new float[width];
         first = mask.Height;
         last = -1;
@@ -25,10 +36,41 @@ internal sealed partial class LyricGlow : GlowRaster
         {
             byte a = data[y * mask.RowBytes + x];
             if (a == 0) continue;
-            coverage[y * mask.Width + x] = a / 255f;
             first = Math.Min(first, y);
             last = y;
         }
+        int rows = Math.Max(0, last - first + 1);
+        coverage = new byte[rows * mask.Width];
+        for (int y = 0; y < rows; y++)
+            new ReadOnlySpan<byte>(data + (first + y) * mask.RowBytes, mask.Width)
+                .CopyTo(coverage.AsSpan(y * mask.Width));
+        GC.KeepAlive(mask);
+
+        // Draws on the widget thread are sequential. Share horizontal ink
+        // rows and two output scanlines, never the contents of a past frame.
+        // Oversized fonts own their workspace only for the life of this line.
+        int length = checked((rows + 1) * 2 * width * 4);
+        const int limit = 128 * 1024;
+        scratch = length > limit ? new float[length] : (sharedRows ??= new float[limit]);
+    }
+
+    public void Dispose() => tile.Dispose();
+
+    void Horizontal(int output, int radius, int count, float[] weights)
+    {
+        Array.Clear(scratch, output + (pad - radius) * 4, (count + 2 * radius) * 4);
+        for (int k = -radius; k <= radius; k++)
+            Add(scratch, 0, scratch, output + (pad + k) * 4, count * 4, weights[Math.Abs(k)]);
+    }
+
+    void Vertical(int output, int y, int radius, int count, int reach, float[] weights)
+    {
+        int start = (pad - radius) * 4, length = (count + 2 * radius) * 4;
+        Array.Clear(scratch, output + (pad - reach) * 4, (count + 2 * reach) * 4);
+        int end = Math.Min(last, y + radius);
+        for (int j = Math.Max(first, y - radius); j <= end; j++)
+            Add(scratch, output + (j - first + 1) * width * 8 + start,
+                scratch, output + start, length, weights[Math.Abs(y - j)]);
     }
 
     internal static float Freshness(double secondsAfterEnd) => 1 - Feather((float)secondsAfterEnd, .45f);
@@ -60,7 +102,6 @@ internal sealed partial class LyricGlow : GlowRaster
             var c = palette.Tint((double)hueEdge * k / (stops.Length - 1), time, level, false);
             stops[k] = new(c.B / 255f, c.G / 255f, c.R / 255f, c.A);
         }
-        var input = MemoryMarshal.Cast<float, Vector4>(source.AsSpan());
         var m = canvas.TotalMatrix;
         var clip = canvas.DeviceClipBounds;
         // Feather against the actual window, not the glyph atlas. A line
@@ -91,15 +132,21 @@ internal sealed partial class LyricGlow : GlowRaster
                 rgb = Vector3.Max(Vector3.Zero, rgb + (rgb - new Vector3(high)) * (.65f * focus));
                 a = Math.Min(255, a * (1 + 1.55f * focus));
             }
-            var premul = new Vector4(rgb, 1) * a;
-            for (int j = first * stride + col; j <= last * stride + col; j += stride)
-                input[j] = coverage[j] * premul;
+            tintRow[col] = new Vector4(rgb, 1) * a;
         }
-        Blur(near, (float)SungGlow.NearRadius(level) * scale / 3, count);
-        int reach = Blur(far, (float)SungGlow.FarRadius(level) * scale / 3, count);
+        int inner = Kernel(narrow, (float)SungGlow.NearRadius(level) * scale / 3);
+        int reach = Kernel(wide, (float)SungGlow.FarRadius(level) * scale / 3);
+        var close = MemoryMarshal.Cast<float, Vector4>(scratch.AsSpan(0, width * 4));
+        var outer = MemoryMarshal.Cast<float, Vector4>(scratch.AsSpan(width * 4, width * 4));
+        for (int j = 0; j <= last - first; j++)
+        {
+            for (int i = 0; i < count; i++)
+                close[i] = coverage[j * stride + i] / 255f * tintRow[i];
+            int row = (j + 1) * width * 8;
+            Horizontal(row, inner, count, narrow);
+            Horizontal(row + width * 4, reach, count, wide);
+        }
 
-        var close = MemoryMarshal.Cast<float, Vector4>(near);
-        var outer = MemoryMarshal.Cast<float, Vector4>(far);
         uint* pixels = (uint*)tile.GetPixels();
         new Span<uint>(pixels, width * height).Clear();
         for (int j = first + pad - reach; j <= last + pad + reach; j++)
@@ -107,12 +154,14 @@ internal sealed partial class LyricGlow : GlowRaster
             float py = (top + j + .5f) * m.ScaleY + m.TransY;
             float fy = Feather(Math.Min(py - clip.Top, clip.Bottom - py) - .5f, span);
             if (fy <= 0) continue;
+            Vertical(0, j - pad, inner, count, reach, narrow);
+            Vertical(width * 4, j - pad, reach, count, reach, wide);
             int offset = j * width;
             for (int i = pad - reach; i < pad + count + reach; i++)
             {
                 int p = offset + i;
-                var src = close[p];
-                var bgra = (src + outer[p] * (1 - src.W / 255f)) * (fy * fadeX[i]);
+                var src = close[i];
+                var bgra = (src + outer[i] * (1 - src.W / 255f)) * (fy * fadeX[i]);
                 if (bgra.W <= 0) continue;
                 pixels[p] = Pack(new(bgra.X, bgra.Y, bgra.Z), bgra.W, i, j);
             }

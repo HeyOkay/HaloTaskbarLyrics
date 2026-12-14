@@ -15,7 +15,16 @@ public static class CoverService
     static readonly HttpClient Http = CreateClient();
     static readonly TimeSpan MissTtl = TimeSpan.FromDays(7);
     const int MaxBytes = 5 * 1024 * 1024;
-    static readonly Dictionary<string, byte[]?> Mem = new();
+    // Keep quick reopenings cheap without retaining artwork for an entire
+    // listening session. Larger covers and older tracks use the disk cache.
+    sealed record RecentCover(string Key, byte[]? Bytes);
+    static volatile RecentCover? recent;
+
+    static byte[]? Remember(string key, byte[]? bytes)
+    {
+        recent = bytes is { Length: <= 256 * 1024 } ? new(key, bytes) : null;
+        return bytes;
+    }
 
     static string Dir => Path.Combine(Settings.AppDir, "covers");
 
@@ -35,7 +44,7 @@ public static class CoverService
         if (title.Length == 0) return null;
 
         var key = Hash(artist.ToLowerInvariant() + "\u001f" + title.ToLowerInvariant());
-        if (Mem.TryGetValue(key, out var mem)) return mem;
+        if (recent is { } hit && hit.Key == key) return hit.Bytes;
 
         // Диск
         var file = Path.Combine(Dir, key + ".jpg");
@@ -46,12 +55,12 @@ public static class CoverService
             {
                 var cached = await File.ReadAllBytesAsync(file);
                 Diag.Write($"Cover web \"{artist}\" — \"{title}\": from cache");
-                return Mem[key] = cached;
+                return Remember(key, cached);
             }
             if (File.Exists(miss) && DateTime.Now - File.GetLastWriteTime(miss) < MissTtl)
             {
                 Diag.Write($"Cover web \"{artist}\" — \"{title}\": not found earlier (cached)");
-                return Mem[key] = null;
+                return null;
             }
         }
         catch { }
@@ -92,7 +101,7 @@ public static class CoverService
         }
         catch { }
         Diag.Write($"Cover web \"{artist}\" — \"{title}\": {(bytes != null ? $"found on Deezer, {bytes.Length} bytes" : "not found on Deezer")}");
-        return Mem[key] = bytes;
+        return Remember(key, bytes);
     }
 
     /// <summary>Ищет трек и возвращает адрес обложки лучшего совпадения (или null).</summary>

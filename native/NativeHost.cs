@@ -291,6 +291,7 @@ internal sealed partial class NativeHost : IDisposable
             {
                 if(!Settings.Portable) Autostart.Migrate();
                 Updater.CleanupOld();
+                SKGraphics.SetFontCacheLimit(512 * 1024);
                 var loop=new Win32Loop();
                 using var host=new NativeHost(loop);
                 var signals=Enumerable.Range(0,Commands.Length).Select(i=>new EventWaitHandle(false,EventResetMode.AutoReset,SignalName(i))).ToArray();

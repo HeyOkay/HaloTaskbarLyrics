@@ -50,6 +50,9 @@ internal static class ControlGlowChecks
                 }
                 var quiet = Paint(.15);
                 var loud = Paint(1);
+                ring.Clear();
+                bar.Clear();
+                icon.Clear();
                 if (!quiet.AsSpan().SequenceEqual(Paint(.15)) || loud.Sum(c => c.Alpha) <= quiet.Sum(c => c.Alpha))
                     throw new Exception($"Unstable or nonreactive control glow at {scale}");
                 if (loud.Take(w).Concat(loud.TakeLast(w)).Any(c => c.Alpha != 0) || !loud.Any(c => c.Alpha == 1))

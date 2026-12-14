@@ -11,21 +11,19 @@ internal partial class GlowRaster : IDisposable
     internal int first, last;
     internal readonly float[] source, near, far;
     readonly float[] row, kernel;
-    readonly int channels;
     internal readonly SKBitmap tile;
     static readonly float[] noise = MakeNoise();
 
-    internal GlowRaster(int maskWidth, int maskHeight, int padding, int channels = 1)
+    internal GlowRaster(int maskWidth, int maskHeight, int padding, bool dual = true)
     {
-        this.channels = channels;
         pad = padding;
         width = maskWidth + 2 * pad;
         height = maskHeight + 2 * pad;
         tile = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        source = new float[maskWidth * maskHeight * channels];
-        near = new float[width * height * channels];
-        far = new float[width * height * channels];
-        row = new float[width * channels];
+        source = new float[maskWidth * maskHeight];
+        near = new float[width * height];
+        far = dual ? new float[width * height] : [];
+        row = new float[width];
         kernel = new float[pad + 1];
     }
 
@@ -46,7 +44,7 @@ internal partial class GlowRaster : IDisposable
         return table;
     }
 
-    static void Add(float[] src, int from, float[] dst, int to, int n, float weight)
+    internal static void Add(float[] src, int from, float[] dst, int to, int n, float weight)
     {
         var factor = new Vector<float>(weight);
         var source = src.AsSpan(from, n);
@@ -60,9 +58,9 @@ internal partial class GlowRaster : IDisposable
         for (; i < n; i++) target[i] += source[i] * weight;
     }
 
-    internal int Blur(float[] output, float sigma, int count)
+    internal static int Kernel(float[] kernel, float sigma)
     {
-        int radius = Math.Min(pad, (int)Math.Ceiling(3.5f * sigma));
+        int radius = Math.Min(kernel.Length - 1, (int)Math.Ceiling(3.5f * sigma));
         float sum = 1;
         kernel[0] = 1;
         for (int i = 1; i <= radius; i++)
@@ -71,19 +69,23 @@ internal partial class GlowRaster : IDisposable
             sum += 2 * kernel[i];
         }
         for (int i = 0; i <= radius; i++) kernel[i] /= sum;
+        return radius;
+    }
+
+    internal int Blur(float[] output, float sigma, int count)
+    {
+        int radius = Kernel(kernel, sigma);
         Array.Clear(output);
-        // Offsets and widths are in pixels until the interleaved SIMD pass.
-        // Controls use coverage only, lyrics carry premultiplied BGRA.
-        int stride = (width - 2 * pad) * channels;
-        int start = (pad - radius) * channels;
-        int span = (count + 2 * radius) * channels;
+        int stride = width - 2 * pad;
+        int start = pad - radius;
+        int span = count + 2 * radius;
         for (int y = first; y <= last; y++)
         {
             Array.Clear(row, start, span);
             for (int k = -radius; k <= radius; k++)
-                Add(source, y * stride, row, (pad + k) * channels, count * channels, kernel[Math.Abs(k)]);
+                Add(source, y * stride, row, pad + k, count, kernel[Math.Abs(k)]);
             for (int k = -radius; k <= radius; k++)
-                Add(row, start, output, (pad + y + k) * width * channels + start, span, kernel[Math.Abs(k)]);
+                Add(row, start, output, (pad + y + k) * width + start, span, kernel[Math.Abs(k)]);
         }
         return radius;
     }

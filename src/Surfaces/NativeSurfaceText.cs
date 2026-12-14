@@ -13,7 +13,7 @@ internal static partial class NativeSurfaceText
 {
     private sealed partial record Shaped(SKTextBlob Blob,float Width,ushort[] Glyphs,SKPoint[] Positions):IDisposable {public void Dispose()=>Blob.Dispose();}
     private readonly record struct Key(nint Typeface,float Size,string Text,bool StandardLigatures);
-    // One independent native font-data copy per live face. The SKFont keeps a
+    // Share mapped font bytes with HarfBuzz. The SKFont keeps a
     // native reference to the source face, so its pointer cannot be recycled
     // while it is a cache key; no disposed managed SKTypeface is captured.
     private sealed partial class FontContext:IDisposable
@@ -24,37 +24,50 @@ internal static partial class NativeSurfaceText
         private readonly SKFont sourceLifetime;
         private NativeDirectWriteTextRasterizer.FontFace? directWrite;
         internal readonly int Bytes;
-        private readonly string sourceSha;
         private readonly int sourceIndex;
         private readonly nint sourceHandle;
         internal long Used;
-        internal unsafe FontContext(SKTypeface typeface)
+        private static unsafe Blob OpenData(SKTypeface typeface,out int index)
         {
-            using var stream=typeface.OpenStream(out int index)??throw new InvalidOperationException("Cannot open the native text typeface.");
-            int length=stream.Length;
-            if(length<=0||length>64*1024*1024)throw new InvalidOperationException("Text typeface exceeds the bounded font-data budget.");
-            nint memory=stream.GetMemoryBase();
-            if(memory!=0)Data=new Blob(memory,length,MemoryMode.Duplicate);
-            else
-            {
-                var bytes=new byte[length];
-                if(stream.Read(bytes,length)!=length)throw new InvalidOperationException("Truncated native text typeface.");
-                fixed(byte* pointer=bytes)Data=new Blob((nint)pointer,length,MemoryMode.Duplicate);
-            }
+            var stream=typeface.OpenStream(out index)??throw new InvalidOperationException("Cannot open the native text typeface.");
+            bool borrowed=false;
             try
             {
-                sourceSha=Convert.ToHexString(SHA256.HashData(Data.AsSpan()));sourceIndex=index;sourceHandle=typeface.Handle;
+                int length=stream.Length;
+                if(length<=0||length>64*1024*1024)throw new InvalidOperationException("Text typeface exceeds the bounded font-data budget.");
+                nint memory=stream.GetMemoryBase();
+                if(memory!=0)
+                {
+                    // The native blob can outlive its managed wrapper. Keep the
+                    // stream alive until HarfBuzz drops its last reference.
+                    var blob=new Blob(memory,length,MemoryMode.ReadOnly,stream.Dispose);
+                    borrowed=true;
+                    return blob;
+                }
+                var bytes=new byte[length];
+                if(stream.Read(bytes,length)!=length)throw new InvalidOperationException("Truncated native text typeface.");
+                fixed(byte* pointer=bytes)return new Blob((nint)pointer,length,MemoryMode.Duplicate);
+            }
+            finally { if(!borrowed)stream.Dispose(); }
+        }
+        internal FontContext(SKTypeface typeface)
+        {
+            Data=OpenData(typeface,out int index);
+            try
+            {
+                sourceIndex=index;sourceHandle=typeface.Handle;
                 Face=new Face(Data,index);
                 Font=new HarfBuzzSharp.Font(Face);
                 Font.SetFunctionsOpenType();Font.SetScale(65536,65536);
                 if(typeface.VariationDesignPositionCount>0)
                     Font.SetVariations(typeface.VariationDesignPosition.Select(axis=>new Variation{Tag=axis.Axis,Value=axis.Value}).ToArray());
                 sourceLifetime=new SKFont(typeface,1);
-                Bytes=length;
+                Bytes=Data.AsSpan().Length;
             }
             catch {Font?.Dispose();Face?.Dispose();Data.Dispose();throw;}
         }
-        internal NativeDirectWriteTextRasterizer.FontFace DirectWrite(SKTypeface typeface)=>directWrite??=NativeDirectWriteTextRasterizer.CreateFace(typeface,sourceSha,sourceIndex);
+        internal NativeDirectWriteTextRasterizer.FontFace DirectWrite(SKTypeface typeface)=>directWrite??=
+            NativeDirectWriteTextRasterizer.CreateFace(typeface,Convert.ToHexString(SHA256.HashData(Data.AsSpan())),sourceIndex);
         public void Dispose(){directWrite?.Dispose();NativeDirectWriteTextRasterizer.UnregisterSource(sourceHandle);Font.Dispose();Face.Dispose();Data.Dispose();sourceLifetime.Dispose();}
     }
     // Text blobs own their glyph/font data. This bounded cache is cleared when

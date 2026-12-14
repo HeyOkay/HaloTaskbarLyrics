@@ -11,7 +11,7 @@ internal sealed partial class LyricDissolve : GlowRaster
     readonly float[] fractions;
 
     internal unsafe LyricDissolve(SKBitmap mask, float scale)
-        : base(mask.Width, mask.Height, (int)Math.Ceiling(3.5 * 6 * scale) + 1)
+        : base(mask.Width, mask.Height, (int)Math.Ceiling(3.5 * 6 * scale) + 1, dual: false)
     {
         fractions = new float[width];
         first = mask.Height;

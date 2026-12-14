@@ -16,7 +16,6 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
     }
 
     readonly SKPaint ink = new(), dimInk = new(), layer = new();
-    readonly SKImageFilter?[] filters = new SKImageFilter[129];
     List<LyricLine>? source;
     int index = -1;
     TimeSpan? nextSung;
@@ -168,9 +167,10 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 else if (!prefs.Glow && age >= .42 && (!exit || line.Slow))
                 {
                     ink.Color = (host.Light ? SKColors.White : SKColors.Black).WithAlpha(Alpha(.55 * alpha));
-                    ink.ImageFilter = Blur(8 * scale);
-                    mask.Draw(canvas, x, y, ink);
-                    ink.ImageFilter = null;
+                    using var shadow = Blur(8 * scale);
+                    ink.ImageFilter = shadow;
+                    try { mask.Draw(canvas, x, y, ink); }
+                    finally { ink.ImageFilter = null; }
                 }
                 if (line.Slow && (!letters || age >= 1.16))
                 {
@@ -180,10 +180,13 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 using var gradient = palette.Fill(x, mask.Width, line.Fill, sung, dim);
                 ink.Shader = gradient;
                 ink.Color = SKColors.White.WithAlpha(Alpha(alpha));
+                // Skia retains intermediate bitmaps by image filter ID. Even a
+                // fixed number of filters can pin a whole history of frames.
+                // Release the filter and both paint references on this draw.
+                using var soft = Blur(blur * scale);
                 if (letters && age < 1.16)
                 {
                     dimInk.Color = dim.WithAlpha(Alpha(alpha * dim.Alpha / 255));
-                    var soft = Blur(blur * scale);
                     layer.ImageFilter = soft;
                     if (soft != null) canvas.SaveLayer(layer);
                     try { mask.Letters(canvas, x, y, ink, dimInk, age * 1000, prefs.LetterStyle == "rise", scale); }
@@ -191,12 +194,13 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 }
                 else
                 {
-                    ink.ImageFilter = Blur(blur * scale);
+                    ink.ImageFilter = soft;
                     mask.Draw(canvas, x, y, ink);
                 }
             }
             finally
             {
+                layer.ImageFilter = null;
                 ink.ImageFilter = null;
                 ink.Shader = null;
                 canvas.Restore();
@@ -205,10 +209,10 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
     }
 
     static byte Alpha(double opacity) => (byte)Math.Round(Math.Clamp(opacity, 0, 1) * 255);
-    SKImageFilter? Blur(double radius)
+    static SKImageFilter? Blur(double radius)
     {
-        int i = Math.Clamp((int)Math.Round(radius * 2), 0, filters.Length - 1);
-        return i == 0 ? null : filters[i] ??= SKImageFilter.CreateBlur(i / 6f, i / 6f);
+        int i = Math.Clamp((int)Math.Round(radius * 2), 0, 128);
+        return i == 0 ? null : SKImageFilter.CreateBlur(i / 6f, i / 6f);
     }
 
     public void Dispose()
@@ -217,6 +221,5 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
         ink.Dispose();
         dimInk.Dispose();
         layer.Dispose();
-        foreach (var filter in filters) filter?.Dispose();
     }
 }

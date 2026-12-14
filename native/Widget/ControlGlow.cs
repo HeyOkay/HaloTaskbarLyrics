@@ -147,11 +147,15 @@ internal sealed partial class ControlGlow : IDisposable
         canvas.Restore();
     }
 
-    void Clear()
+    internal void Clear()
     {
         raster?.Dispose();
         mask?.Dispose();
         buffer?.Dispose();
+        raster = null;
+        mask = null;
+        buffer = null!;
+        tint = [];
         pulse = null;
     }
 

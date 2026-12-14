@@ -261,6 +261,16 @@ internal static class CoverageChecks
             return bitmap.Pixels;
         }
         var settled = Front(0);
+        // A second line may overwrite all shared scanlines between draws,
+        // even at a different width and with a different blur radius.
+        using (var other = SmoothInk.Alpha(w + 9, 8))
+        {
+            other.Erase(SKColors.White);
+            using var adjacent = new LyricGlow(other, scale);
+            adjacent.Draw(canvas, 0, h / 2, scale, 0, w + 9, palette, 1, 0, .1, 1);
+        }
+        if (!settled.AsSpan().SequenceEqual(Front(0)))
+            throw new Exception($"Previous line leaked into glow rows at {scale}");
         var fresh = Front(1);
         int edge = (int)(.682 * w);
         long baseLight = 0, lit = 0;

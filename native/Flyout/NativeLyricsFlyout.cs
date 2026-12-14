@@ -107,6 +107,10 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         ResetPending();
         rows.Clear();
         ClearGlows();
+        ringGlow.Clear();
+        barGlow.Clear();
+        iconGlow.Clear();
+        thumbGlow.Clear();
         smoothInk.Clear();
         letters.Clear();
         lines = null;
