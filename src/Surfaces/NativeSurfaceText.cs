@@ -9,14 +9,14 @@ using SkiaSharp;
 namespace HaloBattery.Host.Surfaces;
 
 /// <summary>HarfBuzz glyph placement with system script fallback; no framework text renderer.</summary>
-internal static class NativeSurfaceText
+internal static partial class NativeSurfaceText
 {
-    private sealed record Shaped(SKTextBlob Blob,float Width,ushort[] Glyphs,SKPoint[] Positions):IDisposable {public void Dispose()=>Blob.Dispose();}
+    private sealed partial record Shaped(SKTextBlob Blob,float Width,ushort[] Glyphs,SKPoint[] Positions):IDisposable {public void Dispose()=>Blob.Dispose();}
     private readonly record struct Key(nint Typeface,float Size,string Text,bool StandardLigatures);
     // One independent native font-data copy per live face. The SKFont keeps a
     // native reference to the source face, so its pointer cannot be recycled
     // while it is a cache key; no disposed managed SKTypeface is captured.
-    private sealed class FontContext:IDisposable
+    private sealed partial class FontContext:IDisposable
     {
         internal readonly Blob Data;
         internal readonly Face Face;
@@ -65,7 +65,7 @@ internal static class NativeSurfaceText
     [ThreadStatic] private static int physicalSupersampling;
     private static SKBitmap? scratch;
     private static SKCanvas? scratchCanvas;
-    private sealed class PhysicalPass(int previous):IDisposable
+    private sealed partial class PhysicalPass(int previous):IDisposable
     {public void Dispose()=>physicalSupersampling=previous;}
     internal static IDisposable BeginPhysicalPass(int supersampling)
     {
@@ -132,6 +132,16 @@ internal static class NativeSurfaceText
             NativeDirectWriteTextRasterizer.Draw(canvas,directWrite,shaped.Glyphs,shaped.Positions,size,x,baseline,color,Math.Max(1,physicalSupersampling));
             x+=shaped.Width;return shaped.Width;
         },fallbackFamily);
+    }
+    internal static void DrawBlob(SKCanvas canvas,string text,SKTypeface face,float size,float x,float baseline,SKPaint paint)
+    {
+        ForRuns(text,face,(run,resolved)=>
+        {
+            var shaped=Shape(run,resolved,size,false);
+            canvas.DrawText(shaped.Blob,x,baseline,paint);
+            x+=shaped.Width;
+            return shaped.Width;
+        },"Segoe UI");
     }
     internal static void DrawPhysicalBitmap(SKCanvas canvas,SKBitmap bitmap,SKRect bounds,SKPaint paint)
     {

@@ -16,11 +16,17 @@ public sealed partial class App : Application
     int pending;
     bool draining;
 
+#if !NATIVE_LYRICS_UI
     public App() => InitializeComponent();
+#endif
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+#if NATIVE_LYRICS_UI
+        if (Environment.GetCommandLineArgs() is not [_, "--settings-child", var name, var host] ||
+#else
         if (Environment.GetCommandLineArgs() is not [_, var name, var host] ||
+#endif
             !name.StartsWith("HaloTaskbarLyrics.Settings.", StringComparison.Ordinal) ||
             !uint.TryParse(host, out uint expected))
         {
@@ -54,6 +60,12 @@ public sealed partial class App : Application
             await pipe.ConnectAsync(10000, token);
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid) || pid != expected) return;
             var initial = await SettingsProtocol.ReadAsync(pipe, protocol.SettingsSnapshot, token);
+#if NATIVE_LYRICS_UI
+            // With explicit activation, application resources are available here
+            // but not inside Application.Start's construction callback.
+            Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider.Initialize();
+            InitializeComponent();
+#endif
             window = new MainWindow(initial, Send);
             // A rapid close after an edit must not tear down the pipe before
             // the overlay has accepted the last queued action.

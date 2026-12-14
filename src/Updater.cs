@@ -44,7 +44,10 @@ public static class Updater
     public static async Task<Release?> CheckAsync(CancellationToken ct = default)
     {
         if (!Configured) return null;
-        var r = await Http.GetFromJsonAsync<GhRelease>($"https://api.github.com/repos/{Repo}/releases/latest", ct);
+        using var response = await Http.GetAsync($"https://api.github.com/repos/{Repo}/releases/latest", ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        var r = await response.Content.ReadFromJsonAsync(ReleaseJson.Default.GhRelease, ct);
         if (r == null || r.Draft || r.Prerelease || string.IsNullOrWhiteSpace(r.TagName)) return null;
         if (!Version.TryParse(r.TagName.Trim().TrimStart('v', 'V'), out var v)) return null;
         v = new Version(v.Major, v.Minor, Math.Max(0, v.Build));
@@ -118,7 +121,7 @@ public static class Updater
         try { if (File.Exists(path)) File.Delete(path); } catch { /* ещё занят — удалим в следующий раз */ }
     }
 
-    sealed class GhRelease
+    internal sealed class GhRelease
     {
         [JsonPropertyName("tag_name")] public string? TagName { get; set; }
         [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
@@ -127,7 +130,7 @@ public static class Updater
         [JsonPropertyName("assets")] public List<GhAsset>? Assets { get; set; }
     }
 
-    sealed class GhAsset
+    internal sealed class GhAsset
     {
         [JsonPropertyName("name")] public string? Name { get; set; }
         [JsonPropertyName("browser_download_url")] public string? BrowserDownloadUrl { get; set; }
@@ -135,3 +138,6 @@ public static class Updater
         [JsonPropertyName("digest")] public string? Digest { get; set; }
     }
 }
+
+[JsonSerializable(typeof(Updater.GhRelease))]
+internal partial class ReleaseJson : JsonSerializerContext { }

@@ -1,17 +1,20 @@
 using System.Runtime.InteropServices;
-using System.Windows.Threading;
 
 namespace HaloBattery.Host.Surfaces;
 
 /// <summary>Event-driven outside-click/foreground observation. Never captures,
 /// injects or suppresses input; every mouse callback continues the hook chain.</summary>
-internal sealed class NativeSurfaceDismiss : IDisposable
+internal sealed partial class NativeSurfaceDismiss : IDisposable
 {
     private readonly Action<Action> post;private readonly Func<nint,bool> ownWindow;private readonly Func<int,int,bool> contains;private readonly Action dismiss;
     private readonly NativeSurfaceInterop.MouseProc mouse;private readonly NativeSurfaceInterop.EventProc foreground;
     private nint mouseHook,eventHook;private readonly nint initialForeground;private bool hadFocus;
     private volatile bool disposed;
-    private readonly Dispatcher? observer;
+    private readonly uint observer;
+    [DllImport("kernel32")] static extern uint GetCurrentThreadId();
+    [DllImport("user32")] static extern bool PostThreadMessageW(uint thread, uint msg, nuint wp, nint lp);
+    [DllImport("user32")] static extern unsafe int GetMessageW(void* message, nint hwnd, uint first, uint last);
+    [DllImport("user32")] static extern unsafe bool PeekMessageW(void* message, nint hwnd, uint first, uint last, uint flags);
     private readonly Func<int,int,bool>? contextAnchor;
     internal NativeSurfaceDismiss(Action<Action> post,Func<nint,bool> ownWindow,Func<int,int,bool> contains,Action dismiss,
         Func<int,int,bool>? contextAnchor = null, bool independentMouse = false)
@@ -23,15 +26,20 @@ internal sealed class NativeSurfaceDismiss : IDisposable
         // menu dispatcher must never stall cursor delivery to the desktop.
         if(independentMouse)
         {
-            var ready = new TaskCompletionSource<Dispatcher?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
             {
-                var loop = Dispatcher.CurrentDispatcher;
-                mouseHook=NativeSurfaceInterop.SetWindowsHookExW(14,mouse,NativeSurfaceInterop.GetModuleHandleW(null),0);
-                ready.SetResult(mouseHook==0 ? null : loop);
-                if(mouseHook==0)return;
-                try { Dispatcher.Run(); }
-                finally { NativeSurfaceInterop.UnhookWindowsHookEx(mouseHook); GC.KeepAlive(mouse); }
+                unsafe
+                {
+                    // Set up the queue before exposing its thread ID to Dispose.
+                    byte* msg = stackalloc byte[48];
+                    PeekMessageW(msg,0,0,0,0);
+                    mouseHook=NativeSurfaceInterop.SetWindowsHookExW(14,mouse,NativeSurfaceInterop.GetModuleHandleW(null),0);
+                    ready.SetResult(mouseHook==0 ? 0u : GetCurrentThreadId());
+                    if(mouseHook==0)return;
+                    try { while(GetMessageW(msg,0,0,0)>0) { } }
+                    finally { NativeSurfaceInterop.UnhookWindowsHookEx(mouseHook); GC.KeepAlive(mouse); }
+                }
             }) { IsBackground = true, Name = "Menu outside click" };
             thread.Start();
             observer=ready.Task.GetAwaiter().GetResult();
@@ -67,7 +75,7 @@ internal sealed class NativeSurfaceDismiss : IDisposable
     {
         if(disposed)return;
         disposed=true;
-        if(observer!=null)observer.BeginInvokeShutdown(DispatcherPriority.Send);
+        if(observer!=0)PostThreadMessageW(observer,0x12,0,0);
         else if(mouseHook!=0)NativeSurfaceInterop.UnhookWindowsHookEx(mouseHook);
         if(eventHook!=0)NativeSurfaceInterop.UnhookWinEvent(eventHook);
         GC.KeepAlive(mouse);GC.KeepAlive(foreground);

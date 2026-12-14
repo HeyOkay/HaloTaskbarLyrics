@@ -2,7 +2,7 @@ namespace HaloBattery.Host.Surfaces;
 
 /// <summary>Caller owns HRGN until SetWindowRgn succeeds; USER owns it after.
 /// The scoped failure path deletes exactly once, with no finalizer or pool.</summary>
-internal sealed class NativeRegionOwnership : IDisposable
+internal sealed partial class NativeRegionOwnership : IDisposable
 {
     private static readonly Action<nint> nativeDelete=handle=>{NativeSurfaceInterop.DeleteObject(handle);};
     private readonly Action<nint> delete;

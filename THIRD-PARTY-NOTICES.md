@@ -2,23 +2,20 @@
 
 HaloTaskbarLyrics uses the following components.
 
-| Component | License | Link |
-|---|---|---|
-| .NET 10 runtime and WPF (installed separately) | MIT | https://github.com/dotnet/runtime, https://github.com/dotnet/wpf |
-| NAudio.Wasapi 2.2.1 | MIT | https://github.com/naudio/NAudio |
+Required Notice: Copyright (c) 2026 HeyOkay (https://github.com/HeyOkay/HaloTaskbarLyrics)
 
 ## Halo shell
 
-HeyOkay distributes its own code in this preview, including its adaptations from
-[HeyOkay/HaloBattery 2.1.0, pre-release commit 773f808](https://github.com/HeyOkay/HaloBattery/tree/773f808ff72f32552c2c9fa7e14c672caeacbe8f),
-under [PolyForm Noncommercial 1.0.0](LICENSE).
-The upstream HaloBattery project retains its [GPL-3.0-only license](licenses/HaloBattery-GPL-3.0.txt)
-and [Section 7 permission](licenses/LICENSE-EXCEPTION.txt). Third-party licenses remain unchanged.
+This Native AOT version is licensed under [GPL-3.0-only](LICENSE) with the
+[section 7 additional permission](LICENSE-EXCEPTION.txt). It includes adaptations from
+[HeyOkay/HaloBattery 2.1.0, pre-release commit 773f808](https://github.com/HeyOkay/HaloBattery/tree/773f808ff72f32552c2c9fa7e14c672caeacbe8f).
+The original [GPL license](licenses/HaloBattery-GPL-3.0.txt) and
+[additional permission](licenses/LICENSE-EXCEPTION.txt) are included.
 
-* `src/Surfaces` adapts HaloBattery.Host/Surfaces, the tray placement and monitor helpers for Lyrics menus and popup rendering.
-* `src/Taskbar`, `src/StartButton.cs` and the flyout shell adapt the taskbar measurements, One Ring raster and material, stacking and motion for Lyrics.
-* `ui` adapts the HaloBattery.Settings shell. Onest, Outfit and Lucide license files are in the Settings assets.
-* Windows App SDK, WinUI, WebView2, .NET, SkiaSharp 4.151.1 and HarfBuzzSharp 14.4.0 notices are included under `licenses`.
+* The native widget and flyout use Win32, WASAPI and the HaloBattery surface and taskbar code.
+* WinUI settings use Onest, Outfit and Lucide. Their licenses are included under Assets.
+* The .NET 10 runtime, Windows App SDK, WinUI, WebView2, SkiaSharp 4.151.1 and HarfBuzzSharp 14.4.0 retain their own licenses and notices under [licenses](licenses).
+* The WPF reference and tests are separate from the native package. The legacy host uses [NAudio.Wasapi 2.2.1](https://github.com/naudio/NAudio) under MIT.
 
 ## Lyrics
 

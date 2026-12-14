@@ -18,7 +18,7 @@ namespace HaloBattery.Host.Surfaces;
 // dwrite_3.h FontFace5:2692-2739 (axes53/54,resource56), FontResource2744-2911
 // (CreateFontFace13) preserves the source variable-font axis coordinates.
 // No RCW, projection, GDI text, GPU device or COM reflection is involved.
-internal static unsafe class NativeDirectWriteTextRasterizer
+internal static unsafe partial class NativeDirectWriteTextRasterizer
 {
     private static readonly Guid Factory2Id=new("0439fc60-ca44-4994-8dee-3a9af7b732ec");
     private static readonly Guid Face5Id=new("98eff3a5-b667-479a-b145-e2fa5b9fdc29");
@@ -34,7 +34,7 @@ internal static unsafe class NativeDirectWriteTextRasterizer
     private static SKBitmap? mask;
     internal static long ScratchBytes=>alpha.LongLength+(mask is null?0:(long)mask.RowBytes*mask.Height)+NativeDirectWriteAlphaCorrection.CacheBytes;
     [ThreadStatic] private static int evidenceRenderingMode,evidenceGridFit;
-    private sealed class GridFitEvidence(int rendering,int grid):IDisposable
+    private sealed partial class GridFitEvidence(int rendering,int grid):IDisposable
     {public void Dispose(){evidenceRenderingMode=rendering;evidenceGridFit=grid;}}
     internal static IDisposable UseGridFitForEvidence(int mode)
     {
@@ -120,7 +120,7 @@ internal static unsafe class NativeDirectWriteTextRasterizer
         finally{Release(font);Release(fontFamily);}
     }
 
-    internal sealed class FontFace:IDisposable
+    internal sealed partial class FontFace:IDisposable
     {
         internal nint Handle;
         internal nint Recommended;

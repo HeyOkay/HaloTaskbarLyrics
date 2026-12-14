@@ -32,10 +32,11 @@ next to a small ring that breathes with the music.
   shuffle/repeat when the player supports them).
 - English and Russian interface.
 
-## Preview 0.4.0-preview.1
+## Native AOT preview 0.5.0-preview.1
 
-[Download the Windows x64 ZIP](https://github.com/HeyOkay/HaloTaskbarLyrics/releases/tag/v0.4.0-preview.1).
-This preview uses a WPF host, Win32 and SkiaSharp for the popup surfaces, and WinUI 3 for Settings.
+The widget, lyrics panel and menus use Win32, SkiaSharp and DirectWrite.
+Settings opens on demand in a second process of the same executable using WinUI 3.
+The [previous preview](https://github.com/HeyOkay/HaloTaskbarLyrics/releases/tag/v0.4.0-preview.1) uses WPF.
 
 New profiles start in English with a left-aligned line, Google Sans 15 (Segoe UI fallback),
 and the sound-reactive Start button. Autostart and diagnostic logging are off.
@@ -46,22 +47,15 @@ and navigation rail. It always opens on General. To reset just the window layout
 Settings and rename `settings-window.json` next to `settings.json`.
 
 If the widget is missing after Explorer recovers, run `HaloTaskbarLyrics.exe --rebind`
-to recreate the taskbar window with your current preferences. The app does this
-automatically once after delayed attachment.
+to recreate the taskbar window with your current preferences.
 
-Extract the entire archive and launch `HaloTaskbarLyrics.exe`. Keep `Settings`,
-`Microsoft.UI.Xaml`, `licenses` and both native DLLs next to the executable. Right-click
-the ring and choose **Settings** to start the on-demand WinUI 3 window.
-The overlay reads 0.3.1 preferences automatically. To isolate
-the profile, create an empty `portable.flag` beside the EXE before startup. The
-Windows startup entry remains shared across profiles for the same user.
+Extract the whole ZIP and start `HaloTaskbarLyrics.exe`. Leave the libraries, resources and
+licenses beside it. To open Settings, right-click the ring. Existing 0.3.1 and 0.4 profiles
+carry over. Create an empty `portable.flag` beside the executable before launch for a
+separate profile. Windows startup is shared across profiles for the same user.
 
-**Requirements:**
-- Windows 10 version 2004 or newer, or Windows 11 (64-bit).
-- [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) — or any newer
-  .NET. If it's missing, Windows shows a message on the first start; click **Yes** and it opens the
-  Microsoft download page. On that page pick **.NET Desktop Runtime → Windows → x64**, install it and
-  run HaloTaskbarLyrics again.
+Requires 64-bit Windows 10 version 2004 or later or Windows 11 on x64.
+The native package includes the runtime.
 
 **"Windows protected your PC"?** The exe isn't code-signed yet, so SmartScreen may warn about an
 unknown publisher. Click **More info → Run anyway**. You can compare the file with the
@@ -92,7 +86,7 @@ Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
 
 ## Build from source
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+Use PowerShell 7, .NET SDK 10.0.404, MSVC x64 and the Windows SDK. The regression tests use the WPF reference renderer.
 
 ```powershell
 ./Build.ps1 -Destination ./publish
@@ -112,7 +106,7 @@ The lyrics panel requires a track.
 
 ## Credits
 
-Lyrics by [LRCLIB](https://lrclib.net). Album covers (when the player doesn't provide one) by [Deezer](https://www.deezer.com). Audio capture by [NAudio](https://github.com/naudio/NAudio).
+Lyrics by [LRCLIB](https://lrclib.net). Album covers (when the player doesn't provide one) by [Deezer](https://www.deezer.com). Audio capture uses Windows WASAPI.
 See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Built with help from [Claude](https://claude.ai) by Anthropic.
@@ -122,8 +116,6 @@ Built with help from [Claude](https://claude.ai) by Anthropic.
 HeyOkay's code in this preview includes adaptations from [HaloBattery](https://github.com/HeyOkay/HaloBattery/tree/773f808ff72f32552c2c9fa7e14c672caeacbe8f).
 Third-party components retain their own [licenses and notices](THIRD-PARTY-NOTICES.md).
 
-[PolyForm Noncommercial 1.0.0](LICENSE) — free for personal and other noncommercial use: download, use, study and change it.
-**Commercial use (including in commercial products or services) is allowed only with the author's permission.**
-To ask for permission, write to a.meynert1@gmail.com or Telegram [@overzu](https://t.me/overzu).
-
-Version 0.1.0 was released under the MIT license; that release stays under MIT.
+Copyright (c) 2026 HeyOkay. This version is licensed under [GPL-3.0-only](LICENSE)
+with the [section 7 additional permission](LICENSE-EXCEPTION.txt) for Windows App SDK
+and WebView2. Previous releases retain their original terms.

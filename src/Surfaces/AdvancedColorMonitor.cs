@@ -200,7 +200,7 @@ public static partial class AdvancedColorMonitor
 }
 
 /// <summary>One nonblocking CCD worker, coalesced requests and generation-guarded UI publication.</summary>
-public sealed class AdvancedColorRefresh : IDisposable
+public sealed partial class AdvancedColorRefresh : IDisposable
 {
     private readonly object gate = new();
     private readonly Func<AdvancedColorState> query;

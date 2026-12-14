@@ -20,6 +20,21 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../src/app.ico</ApplicationIcon>
   </PropertyGroup>
+  <!-- The native host owns deployment and loads the runtime explicitly only
+       in its settings process. Keep the standalone WPF companion build. -->
+  <PropertyGroup Condition="'$(NativeLyricsBuild)' == 'true'">
+    <OutputType>Library</OutputType>
+    <IntermediateOutputPath>obj/native/$(Configuration)/</IntermediateOutputPath>
+    <OutputPath>bin/native/$(Configuration)/</OutputPath>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN;NATIVE_LYRICS_UI</DefineConstants>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <WindowsAppSDKBootstrapInitialize>false</WindowsAppSDKBootstrapInitialize>
+    <WindowsAppSDKDeploymentManagerInitialize>false</WindowsAppSDKDeploymentManagerInitialize>
+    <WindowsAppSDKUndockedRegFreeWinRTInitialize>false</WindowsAppSDKUndockedRegFreeWinRTInitialize>
+    <WindowsAppSDKAutoInitialize>false</WindowsAppSDKAutoInitialize>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CsWinRTAotWarningLevel Condition="'$(PublishAot)' == 'true'">2</CsWinRTAotWarningLevel>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="[2.3.9]" />
     <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="[2.1.9]" />
@@ -31,7 +46,7 @@
   </ItemGroup>
   <!-- Unpackaged WinUI builds leave the generated application resource index and
        compiled XAML out of the publish list. Preserve the same layout as bin/. -->
-  <Target Name="PublishSettingsResources" AfterTargets="Publish">
+  <Target Name="PublishSettingsResources" AfterTargets="Publish" Condition="'$(NativeLyricsBuild)' != 'true'">
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).pri;$(TargetDir)App.xbf"
           DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>

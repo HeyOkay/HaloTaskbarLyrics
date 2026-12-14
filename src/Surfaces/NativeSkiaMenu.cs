@@ -1,4 +1,3 @@
-using System.Windows.Threading;
 using HaloBattery.Core.Presentation;
 using TaskbarLyrics;
 using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
@@ -9,7 +8,7 @@ namespace HaloBattery.Host.Surfaces;
 /// commands, non-interactive captions, separators and in-place steppers.</summary>
 internal sealed partial class NativeSkiaMenu
 {
-    readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    readonly SynchronizationContext? dispatcher = SynchronizationContext.Current;
     readonly List<Level> levels = [];
     readonly HashSet<Level> owned = [];
     readonly NativeMenuHoverState hover = new();
@@ -22,7 +21,11 @@ internal sealed partial class NativeSkiaMenu
 
     internal bool IsOpen => levels.Count != 0;
     internal bool IsPresented => IsOpen || owned.Any(level => level.FromWidget && level.IsClosing);
-    void Post(Action callback) => dispatcher.BeginInvoke(DispatcherPriority.Render, callback);
+    void Post(Action callback)
+    {
+        if (dispatcher == null) callback();
+        else dispatcher.Post(static state => ((Action)state!).Invoke(), callback);
+    }
 
     internal void Show(POINT anchor, IReadOnlyList<MenuEntry> entries)
     {

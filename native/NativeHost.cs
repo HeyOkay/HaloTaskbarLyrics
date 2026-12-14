@@ -1,0 +1,316 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using HaloBattery.Host.Surfaces;
+using SkiaSharp;
+
+namespace TaskbarLyrics;
+
+internal static class App
+{
+    internal static bool Exiting { get; set; }
+    internal static void Log(string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(Settings.AppDir);
+            File.AppendAllText(Path.Combine(Settings.AppDir,"error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {text}\n");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}
+
+internal sealed partial class NativeHost : IDisposable
+{
+    static readonly string[] Commands = ["--rescue","--settings","--flyout","--menu","--exit","--rebind"];
+    static string SignalName(int index) => "HaloTaskbarLyrics." + (index == 0 ? "Rescue" : Commands[index][2..]);
+    readonly Win32Loop loop;
+    readonly NativeAnimationClock clock;
+    readonly NativeWidget widget;
+    readonly NativeLyricsFlyout flyout;
+    readonly NativeSettings preferences;
+    readonly LyricsService lyrics;
+    readonly SoundMeter meter = new();
+    readonly Stopwatch sincePoll = new();
+    CancellationTokenSource? fetch;
+    long nextMedia, nextTheme, awakeThrough;
+    bool polling, started;
+    double rate, currentRate;
+    string? key;
+    internal Settings Prefs { get; } = Settings.Load();
+    internal MediaWatcher Media { get; } = new();
+    internal MediaSnapshot? Snapshot { get; private set; }
+    internal TrackInfo? Track { get; private set; }
+    internal List<LyricLine>? Lines { get; private set; }
+    internal string? LyricStatus { get; private set; }
+    internal TimeSpan Position => Snapshot is { } s ? s.Position + (s.Playing ? sincePoll.Elapsed * s.Rate : TimeSpan.Zero) : TimeSpan.Zero;
+    internal TimeSpan TrackOffset => key == null ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Prefs.TrackOffsets.GetValueOrDefault(key));
+    internal bool FlyoutOpen => flyout?.IsOpen == true;
+    internal (int X,int Y) FlyoutAnchor => widget.Center;
+    internal bool ContainsRing(int x,int y) => widget.ContainsRing(x,y);
+    internal bool Light => Theme.TaskbarLight;
+    internal SKColor Accent => Theme.Accent;
+    internal float Level => Prefs.Visualizer ? meter.Level : 0;
+    internal (double Level,double Attack,double Glow) FlyoutPulse => widget.FlyoutPulse;
+    internal void RefreshMediaSoon() { nextMedia=0; Wake(); }
+    internal void RefreshWidget() { widget.Refresh(); Wake(); }
+    bool openAfterPoll;
+
+    NativeHost(Win32Loop loop)
+    {
+        this.loop=loop;
+        Prefs.Language ??= System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="ru" ? "ru":"en";
+        L.Set(Prefs.Language);
+        Diag.SetEnabled(Prefs.Diagnostics);
+        Theme.Refresh(Prefs.Theme);
+        lyrics = new(() => Prefs.LyricsFolderResolved);
+        clock = new(Post, Tick) { OverlapPresentation = true };
+        rate = NativeAnimationClock.RefreshRateAt(0,0).UsedHz;
+        widget = new(this);
+        flyout = new(this);
+        preferences = new(this);
+        Theme.AccentChanged+=OnAccentChanged;
+        Wake();
+        Tick();
+        SetRate(rate);
+    }
+
+    void OnAccentChanged() => Post(() => { nextTheme=0; Wake(); });
+    internal void Post(Action callback) => loop.Post(static state => ((Action)state!).Invoke(),callback);
+    void SetRate(double fps)
+    {
+        if (fps == currentRate) return;
+        currentRate=fps;
+        clock.Begin(fps);
+        clock.ScheduleNext();
+    }
+
+    internal void Wake()
+    {
+        awakeThrough=Environment.TickCount64+800;
+        if (currentRate>0 && !App.Exiting) SetRate(rate);
+    }
+
+    void Tick()
+    {
+        if(App.Exiting) return;
+        try
+        {
+            long now=Environment.TickCount64;
+            if(now>=nextTheme)
+            {
+                nextTheme=now+2000;
+                rate=NativeAnimationClock.RefreshRateAt(0,0).UsedHz;
+                if(Theme.Refresh(Prefs.Theme)) widget.Refresh();
+            }
+            if(now>=nextMedia && !polling)
+            {
+                nextMedia=now+750;
+                _=PollAsync();
+            }
+            widget.Tick();
+            if(flyout.IsOpen) flyout.Tick();
+            SetRate(Snapshot?.Playing == true || now<awakeThrough || widget.Animating || flyout.IsOpen || MenuWindow.IsPresented ? rate : 30);
+        }
+        catch(Exception ex) { App.Log("Frame: "+ex); }
+    }
+
+    async Task PollAsync()
+    {
+        polling=true;
+        try
+        {
+            if(!started) { await Media.StartAsync(); started=true; }
+            var next=await Media.PollAsync();
+            if(App.Exiting) return;
+            if (next?.Playing != Snapshot?.Playing) Wake();
+            Snapshot=next;
+            sincePoll.Restart();
+            meter.Enable(Prefs.Visualizer && next?.Playing==true);
+            if(next?.Track.Key != key)
+            {
+                Track=next?.Track;
+                key=Track?.Key;
+                Wake();
+                BeginFetch(false);
+                if (Track!=null) _=RememberCoverAsync(Track);
+            }
+            if (openAfterPoll) { openAfterPoll=false; ToggleFlyout(); }
+        }
+        catch(Exception ex) { Diag.Write("Media: "+ex.Message); }
+        finally { polling=false; }
+    }
+
+    // Remember thumbnail ownership even if the user never opens the panel.
+    // Browsers sometimes keep publishing the last song's thumbnail.
+    async Task RememberCoverAsync(TrackInfo track)
+    {
+        try
+        {
+            await Task.Delay(2000);
+            if (!App.Exiting && ReferenceEquals(track,Track)) await Media.GetCoverAsync(track);
+        }
+        catch(Exception ex) { Diag.Write("Cover: "+ex.Message); }
+    }
+
+    void BeginFetch(bool force)
+    {
+        fetch?.Cancel();
+        fetch?.Dispose();
+        fetch=null;
+        Lines=null;
+        LyricStatus=Track == null ? null : "searching";
+        if(Track==null) return;
+        fetch=new();
+        _=FetchAsync(Track,force,fetch.Token);
+    }
+
+    async Task FetchAsync(TrackInfo track,bool force,CancellationToken cancel)
+    {
+        try
+        {
+            var value=await lyrics.GetAsync(track,force,cancel);
+            if(cancel.IsCancellationRequested || App.Exiting) return;
+            if(value is { Instrumental:false, Synced:{ Length: >0 } timed } && LrcParser.Parse(timed) is { Count: >0 } lines)
+                Lines=lines;
+            LyricStatus=Lines!=null ? null : value==null ? "notFound" : value.Instrumental ? "instrumental" : "untimed";
+            Diag.Write($"Native lyrics: {Lines?.Count??0} timed rows");
+            Wake();
+        }
+        catch(OperationCanceledException) when(cancel.IsCancellationRequested) { }
+        catch(Exception ex) { if(!cancel.IsCancellationRequested) { LyricStatus="netError"; Diag.Write(ex.Message); } }
+    }
+
+    internal TimeSpan LineEndAt(int i)
+    {
+        if (Lines==null || (uint)i>=Lines.Count) return TimeSpan.Zero;
+        var line=Lines[i];
+        var gap=i+1<Lines.Count ? Lines[i+1].Time-line.Time : TimeSpan.FromSeconds(5);
+        var duration=TimeSpan.FromSeconds(Math.Max(1,line.Text.Length*.11));
+        return line.Time+(duration > gap*.92 ? gap*.92 : duration);
+    }
+
+    internal double LineFill(int i, TimeSpan position)
+    {
+        if (Lines==null || (uint)i>=Lines.Count) return 0;
+        var start=Lines[i].Time;
+        var duration=LineEndAt(i)-start;
+        return duration<=TimeSpan.Zero ? 1 : Math.Clamp((position-start)/duration,0,1);
+    }
+
+    internal void ReloadLyrics() => BeginFetch(true);
+    internal void AdjustSync(int deltaMs)
+    {
+        if(key==null) return;
+        int offset=deltaMs==0 ? 0 : Prefs.TrackOffsets.GetValueOrDefault(key)+deltaMs;
+        if(offset==0) Prefs.TrackOffsets.Remove(key);
+        else Prefs.TrackOffsets[key]=offset;
+        Prefs.Save();
+        Wake();
+    }
+
+    internal void Save()
+    {
+        Prefs.Save();
+        Diag.SetEnabled(Prefs.Diagnostics);
+        L.Set(Prefs.Language);
+        Theme.Refresh(Prefs.Theme);
+        widget.Refresh();
+        Wake();
+    }
+
+    internal void ToggleFlyout()
+    {
+        Wake();
+        MenuWindow.CloseOpen();
+        if (flyout.IsOpen) { flyout.Close(); return; }
+        if (Track == null) return;
+        var (x,y)=widget.Center;
+        flyout.Toggle(x,y);
+    }
+
+    internal void ToggleMenu()
+    {
+        Wake();
+        if(MenuWindow.IsOpen) { MenuWindow.CloseOpen(); return; }
+        flyout.Close();
+        MenuWindow.ShowAtCursor(MenuWindow.QuickActions(Track!=null,preferences.Open,ReloadLyrics,AdjustSync,Quit));
+    }
+
+    internal void Rebind() { widget.Rebind(); Wake(); }
+    internal void Quit() { App.Exiting=true; loop.Exit(); }
+    void Command(int index)
+    {
+        switch(index)
+        {
+            case 0: widget.Rebind(rescue:true); Wake(); break;
+            case 1: MenuWindow.CloseOpen(); preferences.Open(); break;
+            case 2: ToggleFlyout(); break;
+            case 3: ToggleMenu(); break;
+            case 4: Quit(); break;
+            case 5: Rebind(); break;
+        }
+    }
+
+    public void Dispose()
+    {
+        App.Exiting=true;
+        Theme.AccentChanged-=OnAccentChanged;
+        clock.Dispose();
+        fetch?.Cancel(); fetch?.Dispose();
+        MenuWindow.CloseOpen();
+        preferences.Dispose();
+        flyout.Dispose();
+        widget.Dispose();
+        meter.Dispose();
+        Diag.Finish();
+    }
+
+    [DllImport("combase")] static extern int RoInitialize(uint type);
+    [DllImport("combase")] static extern void RoUninitialize();
+    [STAThread]
+    static int Main(string[] args)
+    {
+        try
+        {
+            if(args.FirstOrDefault()=="--settings-child") return Child(args);
+            int command=Array.FindIndex(Commands,args.Contains);
+            using var mutex=new Mutex(true,"HaloTaskbarLyrics.SingleInstance",out var first);
+            if(!first)
+            {
+                using var signal=EventWaitHandle.OpenExisting(SignalName(Math.Max(0,command)));
+                signal.Set();
+                return 0;
+            }
+            if(command==4) return 0;
+            int apartment=RoInitialize(0);
+            try
+            {
+                if(!Settings.Portable) Autostart.Migrate();
+                Updater.CleanupOld();
+                var loop=new Win32Loop();
+                using var host=new NativeHost(loop);
+                var signals=Enumerable.Range(0,Commands.Length).Select(i=>new EventWaitHandle(false,EventResetMode.AutoReset,SignalName(i))).ToArray();
+                var listeners=signals.Select((s,i)=>ThreadPool.RegisterWaitForSingleObject(s,(_,_)=>host.Post(()=>host.Command(i)),null,Timeout.Infinite,false)).ToArray();
+                try
+                {
+                    if(command==2 && host.polling) host.openAfterPoll=true;
+                    else if(command>=0 && command!=5) host.Command(command);
+                    loop.Run();
+                }
+                finally
+                {
+                    foreach(var listener in listeners) listener.Unregister(null);
+                    foreach(var signal in signals) signal.Dispose();
+                }
+                return 0;
+            }
+            finally { if(apartment>=0) RoUninitialize(); }
+        }
+        catch(Exception ex) { App.Log("Native entry: "+ex); return 1; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Child(string[] args) => NativeSettings.RunChild(args);
+}

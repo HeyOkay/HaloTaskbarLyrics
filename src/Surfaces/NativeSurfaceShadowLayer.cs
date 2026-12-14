@@ -7,7 +7,7 @@ namespace HaloBattery.Host.Surfaces;
 /// <summary>Transparent third HWND for the live main-panel group. The actual
 /// shared shadow belongs to its DWM backdrop. This coordinator owns no DIB,
 /// memory DC, Skia raster, visual pixels, timer or independent animation clock.</summary>
-internal sealed class NativeSurfaceShadowLayer : IDisposable
+internal sealed partial class NativeSurfaceShadowLayer : IDisposable
 {
     private const string ClassName="HaloTaskbarLyrics.SoftwareSkiaShadow";
     private static readonly NativeSurfaceInterop.WndProc procedure=WindowProcedure;

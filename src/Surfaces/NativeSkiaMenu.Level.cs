@@ -6,7 +6,7 @@ namespace HaloBattery.Host.Surfaces;
 
 internal sealed partial class NativeSkiaMenu
 {
-    sealed class Level(NativeSkiaMenu owner) : NativeSkiaSurface(owner.Post)
+    sealed partial class Level(NativeSkiaMenu owner) : NativeSkiaSurface(owner.Post)
     {
         const float ButtonWidth = 28, StepInset = 8;
         readonly record struct Row(float Top, float Height)
@@ -336,22 +336,17 @@ internal sealed partial class NativeSkiaMenu
         }
         // Keep the hover deadline on the UI dispatcher, independent of
         // which HWND (acrylic or transparent content) receives the pointer.
-        System.Windows.Threading.DispatcherTimer? hoverTimer;
+        System.Threading.Timer? hoverTimer;
         internal void BeginHoverTimer(uint milliseconds)
         {
-            if (hoverTimer == null)
-            {
-                hoverTimer = new(System.Windows.Threading.DispatcherPriority.Render, owner.dispatcher);
-                hoverTimer.Tick += (_, _) =>
-                {
-                    hoverTimer.Stop();
-                    if (!disposed) owner.FireHover(this);
-                };
-            }
-            hoverTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1u, milliseconds));
-            hoverTimer.Start();
+            hoverTimer ??= new(_ => owner.Post(() => { if (!disposed) owner.FireHover(this); }));
+            hoverTimer.Change(Math.Max(1u, milliseconds), uint.MaxValue);
         }
-        internal void CancelHoverTimer() => hoverTimer?.Stop();
+        internal void CancelHoverTimer()
+        {
+            hoverTimer?.Dispose();
+            hoverTimer = null;
+        }
 
         protected override void OnKeyDown(uint key) => owner.Key(key);
         protected override void OnDismissed()

@@ -216,7 +216,11 @@ public sealed partial class MainWindow
         if (!state.Items.TryGetValue(id, out var item)) return;
         var button = Pill(caption);
         AutomationProperties.SetAutomationId(button, id);
-        button.Click += (_, _) => send(new(id));
+#if NATIVE_LYRICS_UI
+        if (id == "font") button.Click += (_, _) => PickFont();
+        else
+#endif
+            button.Click += (_, _) => send(new(id));
         Card(title ?? item.Title, icon, button);
     }
 

@@ -17,7 +17,7 @@ internal readonly record struct NativeAnimationCadence(int SubmitCount,int Inter
 /// No owned thread, periodic timer, idle polling, timer-resolution change or GPU.
 /// One signaled native wait can enqueue at most one dispatcher callback. The next
 /// wait can overlap drawing on surfaces with an expensive presentation.</summary>
-internal sealed class NativeAnimationClock : IDisposable
+internal sealed partial class NativeAnimationClock : IDisposable
 {
     internal interface IOneShot : IDisposable {void Arm(TimeSpan delay);}
     private sealed class Run(long origin,double intervalTicks,double hz)
@@ -121,7 +121,7 @@ internal sealed class NativeAnimationClock : IDisposable
     [DllImport("user32",CharSet=CharSet.Unicode,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool GetMonitorInfoW(nint monitor,ref MONITORINFOEX info);
     [DllImport("user32",CharSet=CharSet.Unicode,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool EnumDisplaySettingsW(string device,int mode,ref DEVMODE data);
 
-    private sealed unsafe class HighResolutionOneShot : IOneShot
+    private sealed unsafe partial class HighResolutionOneShot : IOneShot
     {
         private readonly Action callback;private nint timer,wait;private GCHandle root;private int disposed;
         // SDK synchapi.h/threadpoolapiset.h. Relative due time is100ns; period0

@@ -5,7 +5,7 @@ using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
 
 namespace TaskbarLyrics;
 
-internal sealed class NativeTip(nint owner) : IDisposable
+internal sealed partial class NativeTip(nint owner) : IDisposable
 {
     private const uint AddTool = 0x400 + 50, UpdateText = 0x400 + 57;
     private const uint TrackActivate = 0x400 + 17, TrackPosition = 0x400 + 18, SetMaxWidth = 0x400 + 24;
@@ -59,7 +59,7 @@ internal sealed class NativeTip(nint owner) : IDisposable
     internal void Advance()
     {
         if (!IsShown || alpha == 255 && !pendingReveal) return;
-        byte next = System.Windows.SystemParameters.ClientAreaAnimation
+        byte next = AnimationsEnabled()
             ? (byte)Math.Clamp((Environment.TickCount64 - started) * 255 / 175, 0, 255)
             : (byte)255;
         if (!pendingReveal && next == alpha) return;

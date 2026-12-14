@@ -5,13 +5,13 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace TaskbarLyrics;
 
-internal record SettingsCommand(string Id = "", int Step = 0, bool? Desired = null);
-internal record SettingValue(string Title, bool Checked, string? Value);
-internal record SettingsSnapshot(string Language, string Version, Dictionary<string, SettingValue> Items, string? Error = null);
+public record SettingsCommand(string Id = "", int Step = 0, bool? Desired = null, string? Font = null);
+public record SettingValue(string Title, bool Checked, string? Value);
+public record SettingsSnapshot(string Language, string Version, Dictionary<string, SettingValue> Items, string? Error = null);
 
 [JsonSerializable(typeof(SettingsSnapshot))]
 [JsonSerializable(typeof(SettingsCommand))]
-internal partial class SettingsProtocol : JsonSerializerContext
+public partial class SettingsProtocol : JsonSerializerContext
 {
     // One writer per direction. Limit frames before allocating a payload.
     public static async Task<T> ReadAsync<T>(Stream stream, JsonTypeInfo<T> type, CancellationToken token)

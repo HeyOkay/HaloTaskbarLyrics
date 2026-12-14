@@ -214,21 +214,17 @@ public sealed class MediaWatcher
         string size = "?";
         try
         {
-            var frame = System.Windows.Media.Imaging.BitmapDecoder.Create(new MemoryStream(bytes),
-                System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0];
-            size = $"{frame.PixelWidth}x{frame.PixelHeight}";
-
-            var small = new System.Windows.Media.Imaging.BitmapImage();
-            small.BeginInit();
-            small.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            small.DecodePixelWidth = 9;
-            small.DecodePixelHeight = 8;
-            small.StreamSource = new MemoryStream(bytes);
-            small.EndInit();
-            var gray = new System.Windows.Media.Imaging.FormatConvertedBitmap(small, System.Windows.Media.PixelFormats.Gray8, null, 0);
-            if (gray.PixelWidth != 9 || gray.PixelHeight != 8) return (null, size);
+            using var frame = SkiaSharp.SKBitmap.Decode(bytes);
+            if (frame == null) return (null, size);
+            size = $"{frame.Width}x{frame.Height}";
+            using var small = frame.Resize(new SkiaSharp.SKImageInfo(9,8), new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear));
+            if (small == null) return (null, size);
             var px = new byte[9 * 8];
-            gray.CopyPixels(px, 9, 0);
+            for(int i=0;i<px.Length;i++)
+            {
+                var c=small.GetPixel(i%9,i/9);
+                px[i]=(byte)((77*c.Red+150*c.Green+29*c.Blue)>>8);
+            }
             ulong look = 0;
             for (int y = 0; y < 8; y++)
                 for (int x = 0; x < 8; x++)

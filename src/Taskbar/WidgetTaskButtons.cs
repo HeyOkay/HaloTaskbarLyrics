@@ -6,7 +6,7 @@ namespace HaloBattery.Host.Surfaces;
 /// <summary>Read the XAML task list boundary from Explorer. Its legacy
 /// MSTaskListWClass proxy can end several buttons before the last pinned app.
 /// All provider calls and releases stay on one MTA worker, off the tray pump.</summary>
-internal sealed unsafe class WidgetTaskButtons : IDisposable
+internal sealed unsafe partial class WidgetTaskButtons : IDisposable
 {
     // Native x64 UIAutomationClient.h ABI. No managed UI framework or RCWs.
     [StructLayout(LayoutKind.Explicit, Size = 24)]

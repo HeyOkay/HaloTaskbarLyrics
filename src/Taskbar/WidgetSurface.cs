@@ -6,7 +6,7 @@ using static HaloBattery.Host.Surfaces.NativeSurfaceInterop;
 namespace HaloBattery.Host.Surfaces;
 
 /// <summary>One reusable, premultiplied software surface.</summary>
-internal sealed class WidgetSurface : IDisposable
+internal sealed partial class WidgetSurface : IDisposable
 {
     private readonly nint dc, dib, previous, pixels;
     private readonly SKSurface raster;

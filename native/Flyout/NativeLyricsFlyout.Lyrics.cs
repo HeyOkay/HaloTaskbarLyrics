@@ -1,0 +1,247 @@
+using System.Globalization;
+using HaloBattery.Host.Surfaces;
+using SkiaSharp;
+
+namespace TaskbarLyrics;
+
+internal sealed partial class NativeLyricsFlyout
+{
+    const float TextSize = 21, NormalScale = 18f / TextSize, TextWidth = 332, Step = 46;
+    readonly record struct Part(string Text, float Start, float Width, int FirstLetter);
+    sealed class Row(float top, float height, float width, Part[] parts)
+    {
+        internal readonly Part[] Parts = parts;
+        internal readonly int Letters = Math.Max(1, parts.Sum(p => VisibleCount(p.Text)));
+        internal readonly float Width = Math.Max(1, width), Center = top + height / 2, Bottom = top + height;
+        internal float Opacity = .3f;
+        internal double LeftAt = double.NegativeInfinity;
+        internal float Fade;
+    }
+
+    readonly List<Row> rows = [];
+    List<LyricLine>? lines;
+    SKTypeface lyricsFace = null!;
+    (string? Name, bool Bold) font;
+    float leading, baseline, lyricAlpha, listY = float.NaN, followY, thumb, thumbY, thumbH, fill;
+    float? wheelTarget;
+    bool thumbHover;
+    int playingLine = -1;
+    double lineChanged, wheelUntil;
+
+    static float Measure(string text, SKTypeface face, float size) =>
+        NativeSurfaceText.Measure(text, face, size, "Segoe UI");
+
+    static int VisibleCount(string text) => text.Count(c => !char.IsWhiteSpace(c) && !char.IsLowSurrogate(c));
+
+    // Break only at grapheme boundaries. The same shaped widths determine
+    // wrap, centering, glow and the sung fraction over successive lines.
+    static int FitText(string text, SKTypeface face, float size, float width)
+    {
+        if (text.Length < 100 && Measure(text, face, size) <= width) return text.Length;
+        int n = 0;
+        while (n < text.Length && n < 128) n += StringInfo.GetNextTextElementLength(text.AsSpan(n));
+        int[] offsets = StringInfo.ParseCombiningCharacters(text[..n]);
+        int left = 0, right = offsets.Length;
+        while (left < right)
+        {
+            int mid = (left + right + 1) / 2;
+            int end = mid == offsets.Length ? n : offsets[mid];
+            if (Measure(text[..end], face, size) <= width) left = mid;
+            else right = mid - 1;
+        }
+        return left == offsets.Length ? n : offsets[left];
+    }
+
+    void BuildRows()
+    {
+        font = (host.Prefs.FontFamily, host.Prefs.Bold);
+        lyricsFace = NativeFonts.Resolve(font.Name, font.Bold);
+        using var metrics = new SKFont(lyricsFace, TextSize);
+        leading = Math.Max(TextSize, metrics.Spacing);
+        baseline = -(metrics.Metrics.Ascent + metrics.Metrics.Descent + metrics.Metrics.Leading) / 2;
+        lines = host.Lines;
+        rows.Clear();
+        playingLine = seekLine = -1;
+        wheelTarget = null;
+        listY = float.NaN;
+        thumb = 0;
+        if (lines == null) return;
+        float top = 0;
+        foreach (var line in lines)
+        {
+            string text = string.IsNullOrWhiteSpace(line.Text) ? "♪" : line.Text.Trim();
+            List<Part> parts = [];
+            float width = 0;
+            int order = 0;
+            while (text.Length > 0)
+            {
+                int end = FitText(text, lyricsFace, TextSize, TextWidth);
+                if (end == 0) end = StringInfo.GetNextTextElementLength(text);
+                if (end < text.Length && !char.IsWhiteSpace(text[end]))
+                {
+                    int space = text.LastIndexOf(' ', end - 1);
+                    if (space > 0) end = space;
+                }
+                string run = text[..end].TrimEnd();
+                float w = Measure(run, lyricsFace, TextSize);
+                parts.Add(new(run, width, w, order));
+                order += VisibleCount(run);
+                width += w;
+                text = text[end..].TrimStart();
+            }
+            float height = Math.Max(Step, leading * parts.Count + 10);
+            rows.Add(new Row(top, height, width, [.. parts]));
+            top += height;
+        }
+    }
+
+    int RowAt(float y)
+    {
+        int lo = 0, hi = rows.Count;
+        while (lo < hi)
+        {
+            int middle = (lo + hi) / 2;
+            if (rows[middle].Bottom <= y) lo = middle + 1;
+            else hi = middle;
+        }
+        return lo;
+    }
+
+    bool UpdateLyrics(float dt, bool opening)
+    {
+        bool swap = !ReferenceEquals(lines, host.Lines);
+        if (opening || font != (host.Prefs.FontFamily, host.Prefs.Bold) ||
+            swap && (rows.Count == 0 || lyricAlpha < .02f))
+        {
+            BuildRows();
+            swap = false;
+        }
+        bool has = rows.Count > 0 && host.Snapshot?.HasTimeline == true;
+        float targetAlpha = has && !swap ? 1 : 0;
+        lyricAlpha = opening ? targetAlpha : Ease(lyricAlpha, targetAlpha, dt, .09f);
+        if (!has || swap) return swap;
+
+        var pos = host.Position + host.TrackOffset;
+        int index = LrcParser.IndexAt(lines!, pos + TimeSpan.FromMilliseconds(host.Prefs.LineLeadMs));
+        if (index == seekLine || now > seekUntil || seekLine >= rows.Count) seekLine = -1;
+        if (seekLine >= 0) index = seekLine;
+        bool first = float.IsNaN(listY);
+        if (index != playingLine || first)
+        {
+            letters.Clear();
+            if (playingLine >= 0) rows[playingLine].LeftAt = now;
+            playingLine = index;
+            lineChanged = first ? double.NegativeInfinity : now;
+            if (index >= 0) rows[index].Opacity = Math.Max(.78f, rows[index].Opacity);
+        }
+        if (index >= 0)
+        {
+            fill = seekLine >= 0 ? 0 : (float)host.LineFill(index, pos);
+            rows[index].Fade = seekLine >= 0 ? 0 : Smooth(Unit(((pos - host.LineEndAt(index)).TotalSeconds - 1.5) / 3));
+        }
+
+        // Hold the absolute scroll target when the player advances underneath it.
+        float focus = rows[Math.Max(0, index)].Center;
+        float slot = rows[Math.Min(2, rows.Count - 1)].Center;
+        followY = Math.Min(0, slot - focus);
+        if (thumbHover && wheelTarget.HasValue) wheelUntil = now + Math.Clamp(host.Prefs.FlyoutReturnSec, .5, 30);
+        if (now >= wheelUntil) wheelTarget = null;
+        float target = wheelTarget ?? followY;
+        listY = first ? target : Ease(listY, target, dt, wheelTarget.HasValue ? .06f : .12f);
+        float view = focus - (target - followY);
+        for (int i = RowAt(-listY - Box); i < rows.Count && rows[i].Center < 2 * Box - listY; i++)
+        {
+            var row = rows[i];
+            float distance = Math.Abs(row.Center - view) / Step;
+            float alpha = index == i ? 1 : Math.Max(.16f, .62f - .14f * distance) * (i < index ? .85f : 1);
+            row.Opacity = first ? alpha : Ease(row.Opacity, alpha, dt, .12f);
+        }
+        thumbH = Math.Max(28, Box * Box / (rows[^1].Bottom + Box));
+        thumbY = 6 + Unit((view - rows[0].Center) / Math.Max(1, rows[^1].Center - rows[0].Center)) * (Box - 12 - thumbH);
+        thumb = Ease(thumb, wheelTarget.HasValue && expansion == 0 ? InkOpacity(thumbHover) : 0, dt, .1f);
+        return true;
+    }
+
+    protected override void OnMouseWheel(int delta)
+    {
+        if (!IsOpen || delta == 0 || rows.Count == 0 || expanded || boxHeight < 1) return;
+        if (!NativeSurfaceInterop.GetCursorPos(out var p)) return;
+        var origin = FramePosition;
+        float y = (p.Y - origin.Y) / (Scale * fit) - playerY;
+        if (y < -boxHeight || y >= 0) return;
+        float min = rows[Math.Min(2, rows.Count - 1)].Center - rows[^1].Center;
+        float target = Math.Clamp((wheelTarget ?? followY) + Math.Sign(delta) * Step, min, 0);
+        wheelTarget = target == followY ? null : target;
+        wheelUntil = now + Math.Clamp(host.Prefs.FlyoutReturnSec, .5, 30);
+    }
+
+    void DrawLyrics(SKCanvas canvas)
+    {
+        float alpha = lyricAlpha * (1 - expansion);
+        if (rows.Count == 0 || boxHeight < 1 || alpha < .001f || float.IsNaN(listY)) return;
+        canvas.Save();
+        canvas.Translate(Pad, -boxHeight);
+        var bounds = SKRect.Create(0, 0, Box, boxHeight);
+        canvas.ClipRect(bounds);
+        canvas.SaveLayer();
+        float top = Unit(-listY / 64f);
+        for (int i = RowAt(-listY - 12); i < rows.Count; i++)
+        {
+            Row row = rows[i];
+            float y = row.Center + listY;
+            if (y - (row.Bottom - row.Center) > boxHeight + 12) break;
+            bool current = i == playingLine;
+            float age = (float)(now - (current ? lineChanged : row.LeftAt));
+            float t = Unit(age / .3);
+            float shrink = t < .5f ? 4 * t * t * t : 1 - 4 * MathF.Pow(1 - t, 3);
+            float size = current ? 1 - (1 - NormalScale) * MathF.Pow(1 - Unit(age / .42), 3)
+                : 1 - (1 - NormalScale) * shrink;
+            float blur = Math.Max(Unit(1 - y / 56) * top, Unit(1 - (boxHeight - y) / 56)) * 8 / 3;
+            blur = Math.Max(blur, 10 * expansion / 3);
+            if (!current && age < .3f) blur = Math.Max(blur, 5f / 3 * MathF.Pow(MathF.Sin(MathF.PI * t), 2));
+            float faded = current ? row.Fade : age >= 4.5f ? 1 :
+                row.Fade + Unit((age - (row.Fade > 0 ? 0 : 1.5)) / 3);
+            canvas.Save();
+            canvas.Translate(Box / 2, y);
+            canvas.Scale(size);
+            float lineY = baseline - (row.Parts.Length - 1) * leading / 2;
+            foreach (var part in row.Parts)
+            {
+                if (y + (lineY - baseline) * size < -leading || y + (lineY - baseline) * size > boxHeight + leading)
+                {
+                    lineY += leading;
+                    continue;
+                }
+                float progress = current ? Unit((fill * row.Width - part.Start) / Math.Max(1, part.Width)) : 1;
+                float fade = Unit((faded * row.Width - part.Start) / Math.Max(1, part.Width));
+                DrawPart(canvas, part, lineY, current, age, progress, fade, row.Opacity, blur, row);
+                lineY += leading;
+            }
+            canvas.Restore();
+        }
+
+        // Apply the fade to the assembled viewport, including the halo.
+        float edge = Math.Min(.5f, 64 / boxHeight);
+        using var mask = SKShader.CreateLinearGradient(new(0, 0), new(0, boxHeight),
+            [Alpha(SKColors.Black, 1 - top), SKColors.Black, SKColors.Black, SKColors.Transparent],
+            [0, edge, 1 - edge, 1], SKShaderTileMode.Clamp);
+        ink.Shader = mask;
+        ink.Color = Alpha(SKColors.White, alpha);
+        ink.BlendMode = SKBlendMode.DstIn;
+        canvas.DrawRect(bounds, ink);
+        ink.BlendMode = SKBlendMode.SrcOver;
+        ink.Shader = null;
+        canvas.Restore();
+        if (thumb > .005f)
+        {
+            float w = thumbHover ? 2.5f : GlyphGlow.Stroke;
+            var rect = SKRect.Create(Box - 2 - w, thumbY, w, thumbH);
+            LineShadow(thumb);
+            canvas.DrawRoundRect(rect, w / 2, w / 2, ink);
+            ink.MaskFilter = null;
+            ink.Color = Alpha(accent, thumb);
+            canvas.DrawRoundRect(rect, w / 2, w / 2, ink);
+        }
+        canvas.Restore();
+    }
+}

@@ -1,6 +1,10 @@
 ﻿using System.Runtime.InteropServices;
 using System.Text;
+#if LYRICS_NATIVE
+using Color = Windows.UI.Color;
+#else
 using System.Windows.Media;
+#endif
 
 namespace TaskbarLyrics;
 
@@ -394,7 +398,7 @@ internal static class Native
                 if (c == 0xFFFFFFFF) continue; // CLR_INVALID
                 r += (int)(c & 0xFF); g += (int)((c >> 8) & 0xFF); b += (int)((c >> 16) & 0xFF); n++;
             }
-            return n == 0 ? null : Color.FromRgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+            return n == 0 ? null : Color.FromArgb(255,(byte)(r / n), (byte)(g / n), (byte)(b / n));
         }
         finally { ReleaseDC(IntPtr.Zero, dc); }
     }

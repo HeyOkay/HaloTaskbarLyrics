@@ -14,14 +14,13 @@ public sealed record LyricsResult(string? Synced, string? Plain, bool Instrument
 public sealed class LyricsService
 {
     static readonly HttpClient Http = CreateClient();
-    static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     static readonly TimeSpan MissTtl = TimeSpan.FromHours(24); // «не найдено» перепроверяем раз в сутки
     const int MaxRequests = 10;
 
     readonly Func<string> _lyricsFolder;
     readonly Dictionary<string, LyricsResult?> _mem = new();
 
-    sealed record CacheEntry(LyricsResult? Result, DateTimeOffset? MissAt);
+    internal sealed record CacheEntry(LyricsResult? Result, DateTimeOffset? MissAt);
 
     public LyricsService(Func<string> lyricsFolder) => _lyricsFolder = lyricsFolder;
 
@@ -85,7 +84,7 @@ public sealed class LyricsService
             if (!tried.Add(q)) continue;
             if (++requests > MaxRequests) break;
 
-            var items = await Http.GetFromJsonAsync<List<LrcLibItem>>(q, Json, ct);
+            var items = await Http.GetFromJsonAsync(q, LyricsJson.Default.ListLrcLibItem, ct);
             if (Pick(items, dur, v.MatchTitle, v.StrictDuration) is { } best) return ToResult(best);
         }
         return null;
@@ -95,7 +94,7 @@ public sealed class LyricsService
     {
         using var resp = await Http.GetAsync(q, ct);
         if (!resp.IsSuccessStatusCode) return null; // 404 — не найдено
-        return await resp.Content.ReadFromJsonAsync<LrcLibItem>(Json, ct);
+        return await resp.Content.ReadFromJsonAsync(LyricsJson.Default.LrcLibItem, ct);
     }
 
     static bool HasContent(LrcLibItem it) =>
@@ -148,7 +147,7 @@ public sealed class LyricsService
         try
         {
             var p = CachePath(key);
-            return File.Exists(p) ? JsonSerializer.Deserialize<CacheEntry>(File.ReadAllText(p)) : null;
+            return File.Exists(p) ? JsonSerializer.Deserialize(File.ReadAllText(p), LyricsJson.Default.CacheEntry) : null;
         }
         catch { return null; }
     }
@@ -159,12 +158,12 @@ public sealed class LyricsService
         {
             var p = CachePath(key);
             Directory.CreateDirectory(Path.GetDirectoryName(p)!);
-            File.WriteAllText(p, JsonSerializer.Serialize(e));
+            File.WriteAllText(p, JsonSerializer.Serialize(e, LyricsJson.Default.CacheEntry));
         }
         catch { }
     }
 
-    sealed class LrcLibItem
+    internal sealed class LrcLibItem
     {
         public long Id { get; set; }
         public string? TrackName { get; set; }
@@ -177,3 +176,9 @@ public sealed class LyricsService
         public string? SyncedLyrics { get; set; }
     }
 }
+
+[System.Text.Json.Serialization.JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
+[System.Text.Json.Serialization.JsonSerializable(typeof(LyricsService.CacheEntry))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(List<LyricsService.LrcLibItem>))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(LyricsService.LrcLibItem))]
+internal partial class LyricsJson : System.Text.Json.Serialization.JsonSerializerContext { }

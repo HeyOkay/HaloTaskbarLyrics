@@ -43,7 +43,7 @@ public sealed class Settings
     public int LineLeadMs { get; set; } = 300;
     /// <summary>Панель с текстом: через сколько секунд после прокрутки колесом вернуться к текущей строке.</summary>
     public double FlyoutReturnSec { get; set; } = 2.5;
-    [JsonConverter(typeof(JsonStringEnumConverter))]
+    [JsonConverter(typeof(JsonStringEnumConverter<ThemeMode>))]
     public ThemeMode Theme { get; set; } = ThemeMode.System;
     /// <summary>"en" (default) or "ru".</summary>
     /// <summary>
@@ -130,7 +130,7 @@ public sealed class Settings
             fresh.Save();
             return fresh;
         }
-        try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new(); }
+        try { return JsonSerializer.Deserialize(File.ReadAllText(FilePath), ProfileJson.Default.Settings) ?? new(); }
         catch { return new(); }
     }
 
@@ -139,11 +139,15 @@ public sealed class Settings
         try
         {
             Directory.CreateDirectory(AppDir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, ProfileJson.Default.Settings));
         }
         catch { }
     }
 }
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Settings))]
+internal partial class ProfileJson : JsonSerializerContext { }
 
 public static class Autostart
 {

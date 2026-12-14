@@ -7,7 +7,7 @@ namespace HaloBattery.Host.Surfaces;
 /// <summary>System-DWM backdrop on a constant-alpha HWND, never ULW/per-pixel.
 /// CPU content is a separate transparent HWND. Actual blur/corner success must
 /// be checked in composited captures; API HRESULTs alone do not prove it.</summary>
-internal sealed class NativeSurfaceBackdropLayer : IDisposable
+internal sealed partial class NativeSurfaceBackdropLayer : IDisposable
 {
     private const string ClassName="HaloTaskbarLyrics.NativeBackdrop";
     private static readonly NativeSurfaceInterop.WndProc procedure=WindowProcedure;

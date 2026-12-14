@@ -1,0 +1,221 @@
+using SkiaSharp;
+
+namespace TaskbarLyrics;
+
+internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) : IDisposable
+{
+    sealed partial class Line(string text, double entered) : IDisposable
+    {
+        internal readonly string Text = text;
+        internal readonly double Entered = entered;
+        internal double Fill, Left, Duration;
+        internal bool Slow;
+        internal LyricMask? Mask;
+        internal float Width, Scale;
+        public void Dispose() { Mask?.Dispose(); Mask = null; Width = Scale = 0; }
+    }
+
+    readonly SKPaint ink = new(), dimInk = new(), layer = new();
+    readonly SKImageFilter?[] filters = new SKImageFilter[129];
+    List<LyricLine>? source;
+    int index = -1;
+    TimeSpan? nextSung;
+    Line? current, outgoing;
+    internal bool Showing => current != null;
+    internal bool Animating { get; private set; }
+
+    internal void Invalidate()
+    {
+        current?.Dispose();
+        outgoing?.Dispose();
+    }
+
+    static bool Break(string text) => text.All(c =>
+        char.IsWhiteSpace(c) || c is '♪' or '♫' or '♬' or '♩' || char.IsSurrogate(c));
+
+    void Retire(double now, double duration = .3, bool slow = false)
+    {
+        if (current == null) return;
+        outgoing?.Dispose();
+        outgoing = current;
+        current = null;
+        outgoing.Left = now;
+        outgoing.Duration = duration;
+        outgoing.Slow = slow;
+        if (slow) outgoing.Fill = 1;
+    }
+
+    static double Dissolve(double pause, double remaining) =>
+        Math.Min(Math.Clamp(pause * .6, .8, 4), remaining * .9);
+
+    void SelectLine(double now)
+    {
+        var lines = host.Snapshot?.HasTimeline == true ? host.Lines : null;
+        var pos = host.Position + host.TrackOffset;
+        var lead = TimeSpan.FromMilliseconds(host.Prefs.LineLeadMs);
+        int i = lines == null ? -1 : LrcParser.IndexAt(lines, pos + lead);
+        if (source != lines || i != index || current == null && i >= 0 &&
+            pos < host.LineEndAt(i) - TimeSpan.FromSeconds(.5) && !Break(lines![i].Text))
+        {
+            source = lines;
+            index = i;
+            nextSung = null;
+            if (i < 0 || lines == null)
+            {
+                Retire(now);
+                return;
+            }
+            for (int j = i + 1; j < lines.Count; j++)
+            {
+                if (Break(lines[j].Text)) continue;
+                nextSung = lines[j].Time;
+                break;
+            }
+            string text = lines[i].Text;
+            if (Break(text))
+            {
+                double remaining = ((nextSung ?? pos + TimeSpan.FromSeconds(8)) - pos - lead).TotalSeconds;
+                double fade = Dissolve(remaining, remaining);
+                if (fade > .3) Retire(now, fade, true);
+                else Retire(now);
+                return;
+            }
+            if (current?.Text != text)
+            {
+                Retire(now);
+                current = new(text, now);
+            }
+        }
+        if (current == null) return;
+        current.Fill = host.LineFill(i, pos);
+        TimeSpan end = host.LineEndAt(i);
+        if ((pos - end).TotalSeconds < 3) return;
+        var next = (nextSung ?? end + TimeSpan.FromSeconds(6)) - lead;
+        double pause = (next - end).TotalSeconds;
+        if (pause < 4) return;
+        double duration = Dissolve(pause, (next - pos).TotalSeconds);
+        if (duration > .1) Retire(now, duration, true);
+    }
+
+    internal void Render(SKCanvas canvas, float left, float available, float centerY, float scale,
+        double seconds, double glow, double opacity, SKColor sung, SKColor dim)
+    {
+        SelectLine(seconds);
+        if (outgoing != null && seconds >= outgoing.Left + outgoing.Duration)
+        {
+            outgoing.Dispose();
+            outgoing = null;
+        }
+        Animating = outgoing != null || current != null && seconds - current.Entered < 1.16;
+        if (opacity <= 0 || available < 12 * scale || current == null && outgoing == null) return;
+        if (outgoing != null) Draw(outgoing, true);
+        if (current != null) Draw(current, false);
+
+        void Draw(Line line, bool exit)
+        {
+            var prefs = host.Prefs;
+            if (line.Width != available || line.Scale != scale)
+            {
+                line.Dispose();
+                line.Width = available;
+                line.Scale = scale;
+                try
+                {
+                    line.Mask = new(line.Text, NativeFonts.Resolve(NativeSettings.DisplayFont(prefs), prefs.Bold),
+                        (float)Math.Clamp(prefs.FontSize, 8, 96), scale, available - 2 * scale,
+                        prefs.LetterFx && seconds - line.Entered < 1.16);
+                }
+                catch (Exception ex)
+                {
+                    // A font file may have changed since selection. Let the
+                    // ring and Start continue, and retry on the next line.
+                    Diag.Write("Widget text: " + ex.Message);
+                }
+            }
+            if (line.Mask is not { } mask) return;
+            float anchor = prefs.Align switch { "left" => 0, "right" => 1, _ => .5f };
+            float x = MathF.Round(left + (available - mask.Width) * anchor);
+            float y = MathF.Round(centerY);
+            bool letters = prefs.LetterFx;
+            double age = seconds - line.Entered;
+            double entering = Math.Pow(1 - Math.Clamp(age / .42, 0, 1), 3);
+            double progress = exit ? Math.Clamp((seconds - line.Left) / line.Duration, 0, 1) : 0;
+            double leaving = line.Slow ? .5 - .5 * Math.Cos(Math.PI * progress) : Math.Pow(progress, 3);
+            double alpha = opacity * (1 - entering) * (1 - leaving);
+            if (alpha < .003) return;
+            double blurIn = letters ? 1 - Math.Sin(Math.Min(1, age / .56) * Math.PI / 2) : entering;
+            double blur = Math.Max(12 * blurIn, (line.Slow ? 18 : 12) * leaving);
+            float zoom = (float)(1 - (letters ? 0 : .06 * entering) - (line.Slow ? .03 : .06) * leaving);
+            float dy = (float)(((letters ? 0 : 9 * entering) - (line.Slow ? 3.6 : 9) * leaving) * scale);
+            canvas.Save();
+            float pivot = x + mask.Width * anchor;
+            canvas.Translate(pivot, y + dy);
+            canvas.Scale(zoom);
+            canvas.Translate(-pivot, -y);
+            try
+            {
+                if (age >= .42 && prefs.Glow && line.Fill > 0)
+                {
+                    double fade = Math.Sin(Math.Min(1, (age - .42) * 2) * Math.PI / 2);
+                    if (exit) fade *= Math.Max(0, 1 - progress / (line.Slow ? .7 : .5));
+                    double phase = host.Snapshot?.Playing == true ? seconds : Math.Floor(seconds * 30) / 30;
+                    using var wash = palette.Wash(x, mask.Width, line.Fill, phase, glow);
+                    ink.Shader = wash;
+                    ink.Color = SKColors.White.WithAlpha(Alpha(SungGlow.Opacity * fade * alpha));
+                    ink.ImageFilter = Blur(SungGlow.FarRadius(glow) * scale);
+                    mask.Draw(canvas, x, y, ink);
+                    ink.ImageFilter = Blur(SungGlow.NearRadius(glow) * scale);
+                    mask.Draw(canvas, x, y, ink);
+                    ink.ImageFilter = null;
+                    ink.Shader = null;
+                }
+                else if (!prefs.Glow && age >= .42 && !exit)
+                {
+                    ink.Color = (host.Light ? SKColors.White : SKColors.Black).WithAlpha(Alpha(.55 * alpha));
+                    ink.ImageFilter = Blur(8 * scale);
+                    mask.Draw(canvas, x, y, ink);
+                    ink.ImageFilter = null;
+                }
+                using var gradient = palette.Fill(x, mask.Width, line.Fill, sung, dim);
+                ink.Shader = gradient;
+                ink.Color = SKColors.White.WithAlpha(Alpha(alpha));
+                if (letters && age < 1.16)
+                {
+                    dimInk.Color = dim.WithAlpha(Alpha(alpha * dim.Alpha / 255));
+                    var soft = Blur(blur * scale);
+                    layer.ImageFilter = soft;
+                    if (soft != null) canvas.SaveLayer(layer);
+                    try { mask.Letters(canvas, x, y, ink, dimInk, age * 1000, prefs.LetterStyle == "rise", scale); }
+                    finally { if (soft != null) canvas.Restore(); }
+                }
+                else
+                {
+                    ink.ImageFilter = Blur(blur * scale);
+                    mask.Draw(canvas, x, y, ink);
+                }
+            }
+            finally
+            {
+                ink.ImageFilter = null;
+                ink.Shader = null;
+                canvas.Restore();
+            }
+        }
+    }
+
+    static byte Alpha(double opacity) => (byte)Math.Round(Math.Clamp(opacity, 0, 1) * 255);
+    SKImageFilter? Blur(double radius)
+    {
+        int i = Math.Clamp((int)Math.Round(radius * 2), 0, filters.Length - 1);
+        return i == 0 ? null : filters[i] ??= SKImageFilter.CreateBlur(i / 6f, i / 6f);
+    }
+
+    public void Dispose()
+    {
+        Invalidate();
+        ink.Dispose();
+        dimInk.Dispose();
+        layer.Dispose();
+        foreach (var filter in filters) filter?.Dispose();
+    }
+}

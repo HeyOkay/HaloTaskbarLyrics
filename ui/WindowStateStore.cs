@@ -26,7 +26,11 @@ internal sealed class WindowStateStore(string directory)
     readonly SemaphoreSlim writer = new(1,1);
     public static WindowStateStore ForProfile()
     {
+#if NATIVE_LYRICS_UI
+        string host = AppContext.BaseDirectory;
+#else
         string host = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+#endif
         return new(File.Exists(Path.Combine(host,"portable.flag"))
             ? Path.Combine(host,"Profile")
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HaloTaskbarLyrics"));

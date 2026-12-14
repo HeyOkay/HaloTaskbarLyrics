@@ -296,6 +296,8 @@ internal abstract class NativeSkiaSurface : IDisposable
         if(!windows.Values.Any(window=>window.IsVisible))NativeSurfaceText.ClearCache();Hidden?.Invoke();
     }
     protected void Invalidate(){rasterDirty=true;if(IsVisible&&!disposed&&!preparing)PaintFrame();}
+    // Let the active slide clock submit changed pixels and motion together.
+    protected void InvalidateOnMotionFrame() => rasterDirty=true;
     private void BeginAnimationClock()
     {
         refresh=NativeAnimationClock.RefreshRateAt(x,y);
