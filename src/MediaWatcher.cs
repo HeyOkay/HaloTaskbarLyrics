@@ -9,7 +9,17 @@ public sealed record TrackInfo(string Artist, string Title, string Album, TimeSp
     public string Key => (Artist + "\u001f" + Title).ToLowerInvariant();
     public bool Video { get; init; }
     internal int SessionVersion { get; init; }
+    internal BrowserTabId? Tab { get; init; }
+    internal string? Site { get; init; }
+    internal string? YouTubeId { get; init; }
     public string DisplayName => DisplayText.Hyphens(string.IsNullOrWhiteSpace(Artist) ? Title : $"{Artist} - {Title}");
+}
+
+internal readonly record struct BrowserTabId(long Profile, Guid Document);
+internal interface IBrowserTabs
+{
+    MediaSnapshot[] Read();
+    Task<bool> SendAsync(BrowserTabId tab, string action, double position);
 }
 
 public sealed record MediaSnapshot(TrackInfo Track, TimeSpan Position, bool Playing, double Rate, bool HasTimeline)
@@ -41,11 +51,37 @@ public sealed class MediaWatcher
     string? _lastSource;
     string? _lastTitle;   // название трека последнего плеера — чтобы на паузе найти именно его вкладку
     Session? _pinned;
+    internal IBrowserTabs? BrowserTabs { get; set; }
+    BrowserTabId? pinnedTab, activeTab;
     int _sessionVersion;
     internal int SelectionVersion { get; private set; }
-    internal bool Manual => _pinned != null;
+    internal bool Manual => _pinned != null || pinnedTab != null;
 
-    internal sealed record Player(Session Session, string Source, string Title, bool Playing, bool Selected, string Artist);
+    internal sealed record Player(Session? Session, string Source, string Title, bool Playing, bool Selected, string Artist,
+        BrowserTabId? Tab = null, string? Site = null)
+    {
+        internal bool SameTarget(Player other) => Tab != null ? Tab == other.Tab : Session?.Equals(other.Session) == true;
+    }
+
+    static bool Chrome(string id) => id.Contains("chrome", StringComparison.OrdinalIgnoreCase);
+
+    internal static Player[] MergePlayers(Player[] windows, MediaSnapshot[] tabs, BrowserTabId? pinned)
+    {
+        if (tabs.Length == 0) return windows;
+        var result = new List<Player>(windows);
+        foreach (var t in tabs)
+        {
+            var song = t.Track;
+            string title = DisplayText.Hyphens(song.Title);
+            int match = result.FindIndex(p => p.Tab == null && !p.Selected && Chrome(p.Source) &&
+                string.Equals(p.Title, title, StringComparison.OrdinalIgnoreCase));
+            var entry = new Player(null, "Chrome", title, t.Playing, song.Tab == pinned,
+                DisplayText.Hyphens(song.Artist), song.Tab, song.Site);
+            if (match >= 0) result[match] = entry;
+            else result.Add(entry);
+        }
+        return result.ToArray();
+    }
 
     internal async Task<Player[]> PlayersAsync()
     {
@@ -63,15 +99,18 @@ public sealed class MediaWatcher
             }
             catch { return null; } // Closed between enumeration and lookup.
         }));
-        return players.OfType<Player>().ToArray();
+        return MergePlayers(players.OfType<Player>().ToArray(), BrowserTabs?.Read() ?? [], pinnedTab);
     }
 
     internal bool Select(Player? player)
     {
         var session = player?.Session;
+        if (player?.Tab is { } tab && BrowserTabs?.Read().Any(s => s.Track.Tab == tab) != true) return false;
+        if (player != null && session == null && player.Tab == null) return false;
         if (session != null && _mgr?.GetSessions().Contains(session) != true) return false;
         SelectionVersion++;
         _pinned = session;
+        pinnedTab = player?.Tab;
         return true;
     }
 
@@ -82,8 +121,22 @@ public sealed class MediaWatcher
     {
         if (_mgr == null) return null;
         int selection = SelectionVersion;
+        var tabs = BrowserTabs?.Read() ?? [];
+        if (pinnedTab is { } pin)
+        {
+            var picked = Array.Find(tabs, t => t.Track.Tab == pin);
+            if (picked != null) return FromTab(picked);
+            pinnedTab = null;
+        }
         var s = await PickSessionAsync();
         if (selection != SelectionVersion) return null;
+        if (_pinned == null && tabs.Length > 0 &&
+            (s == null || s.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing))
+        {
+            var active = Array.Find(tabs, t => t.Playing);
+            if (active != null || s == null) return FromTab(active ?? tabs[0]);
+        }
+        activeTab = null;
         if (s == null) { _session = null; return null; }
 
         var props = await s.TryGetMediaPropertiesAsync();
@@ -126,11 +179,24 @@ public sealed class MediaWatcher
         return new MediaSnapshot(track, pos, playing, rate, hasTimeline) { Controls = controls };
     }
 
+    MediaSnapshot FromTab(MediaSnapshot snapshot)
+    {
+        if (activeTab != snapshot.Track.Tab) _sessionVersion++;
+        activeTab = snapshot.Track.Tab;
+        _session = null;
+        return snapshot with { Track = snapshot.Track with { SessionVersion = _sessionVersion } };
+    }
+
     // ---------------- Управление плеером (кнопки панели с текстом) ----------------
 
     /// <summary>Выполняет команду для текущего плеера. false — плеер отказался или его уже нет.</summary>
-    async Task<bool> Command(string name, Func<GlobalSystemMediaTransportControlsSession, IAsyncOperation<bool>> command)
+    async Task<bool> Command(string name, Func<GlobalSystemMediaTransportControlsSession, IAsyncOperation<bool>> command,
+        double position = 0)
     {
+        if (pinnedTab != null && activeTab != pinnedTab || _pinned != null && !_pinned.Equals(_session)) return false;
+        if (activeTab is { } tab)
+            return BrowserTabs != null && (name is "play" or "pause" or "next" or "previous" or "seek") &&
+                await BrowserTabs.SendAsync(tab, name, position);
         var s = _session;
         if (s == null) { Diag.Write($"Command {name}: no player"); return false; }
         try
@@ -159,8 +225,8 @@ public sealed class MediaWatcher
         Command("repeat " + mode, s => s.TryChangeAutoRepeatModeAsync(mode));
 
     /// <summary>Перемотка на позицию от начала трека.</summary>
-    public Task<bool> SeekAsync(TimeSpan position) => Command($"seek {position:m\\:ss}", s =>
-        s.TryChangePlaybackPositionAsync((s.GetTimelineProperties().StartTime + position).Ticks));
+    public Task<bool> SeekAsync(TimeSpan position) => Command("seek", s =>
+        s.TryChangePlaybackPositionAsync((s.GetTimelineProperties().StartTime + position).Ticks), position.TotalSeconds);
 
     /// <summary>Картинка обложки и её отпечаток (SHA-256).</summary>
     public sealed record CoverImage(byte[] Bytes, string Hash, int Width, int Height, ulong? Look)
@@ -181,8 +247,19 @@ public sealed class MediaWatcher
     /// </summary>
     public async Task<CoverImage?> GetCoverAsync(TrackInfo t)
     {
-        if (_session?.SourceAppUserModelId != t.Source || _sessionVersion != t.SessionVersion) return null;
-        var bytes = await GetThumbnailAsync(t.Title);
+        if (_sessionVersion != t.SessionVersion) return null;
+        byte[]? bytes = null;
+        if (t.Tab != null)
+        {
+            if (activeTab != t.Tab || _mgr == null) return null;
+            foreach (var s in _mgr.GetSessions())
+            {
+                if (!Chrome(s.SourceAppUserModelId)) continue;
+                bytes = await ThumbnailAsync(s, t.Title, t.Artist);
+                if (bytes != null) break;
+            }
+        }
+        else if (_session?.SourceAppUserModelId == t.Source) bytes = await GetThumbnailAsync(t.Title);
         if (bytes == null) return null;
         // Image decoding must not block flyout animation on the UI thread.
         // Keep ownership decisions on the caller's context after the await.
@@ -306,13 +383,16 @@ public sealed class MediaWatcher
     /// Обложка текущего трека (байты картинки) или null, если плеер её не отдаёт.
     /// title — название трека, для которого нужна обложка: если плеер уже переключился на другой трек, — null.
     /// </summary>
-    public async Task<byte[]?> GetThumbnailAsync(string? title = null)
+    public Task<byte[]?> GetThumbnailAsync(string? title = null) => ThumbnailAsync(_session, title, null);
+
+    static async Task<byte[]?> ThumbnailAsync(Session? s, string? title, string? artist)
     {
-        var s = _session;
         if (s == null) return null;
         try
         {
             var props = await s.TryGetMediaPropertiesAsync();
+            if (artist != null && (!string.Equals(title, props?.Title?.Trim(), StringComparison.Ordinal) ||
+                !string.Equals(artist, props?.Artist?.Trim() ?? "", StringComparison.OrdinalIgnoreCase))) return null;
             if (title != null && !string.Equals(props?.Title?.Trim(), title, StringComparison.Ordinal))
             {
                 Diag.Write($"Cover \"{title}\": the player already shows another track (\"{props?.Title}\") — skipped");

@@ -32,6 +32,7 @@ internal sealed partial class NativeHost : IDisposable
     readonly NativeSettings preferences;
     readonly LyricsService lyrics;
     readonly SoundMeter meter = new();
+    readonly ChromeTabs chrome;
     readonly Stopwatch sincePoll = new();
     CancellationTokenSource? fetch;
     long nextMedia, nextTheme, awakeThrough;
@@ -69,6 +70,8 @@ internal sealed partial class NativeHost : IDisposable
     NativeHost(Win32Loop loop)
     {
         this.loop=loop;
+        chrome = new ChromeTabs(() => { if (!App.Exiting) Post(RefreshMediaSoon); });
+        Media.BrowserTabs = chrome;
         Prefs.Language ??= System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="ru" ? "ru":"en";
         L.Set(Prefs.Language);
         Diag.SetEnabled(Prefs.Diagnostics);
@@ -153,7 +156,9 @@ internal sealed partial class NativeHost : IDisposable
                 if (Track!=null) _=RememberCoverAsync(Track);
             }
             else if (next != null && (Track?.Source != next.Track.Source || Track?.Video != next.Track.Video ||
-                Track?.Album != next.Track.Album || Track?.SessionVersion != next.Track.SessionVersion))
+                Track?.Album != next.Track.Album || Track?.SessionVersion != next.Track.SessionVersion ||
+                Track?.YouTubeId != next.Track.YouTubeId || Track?.Site != next.Track.Site ||
+                (next.Track.Tab != null && Track?.Duration != next.Track.Duration)))
             {
                 // The same song can move between players without changing
                 // the lyric key. Refresh its source without losing sync.
@@ -337,6 +342,7 @@ internal sealed partial class NativeHost : IDisposable
     {
         App.Exiting=true;
         Theme.AccentChanged-=OnAccentChanged;
+        chrome.Dispose();
         clock.Dispose();
         fetch?.Cancel(); fetch?.Dispose();
         MenuWindow.CloseOpen();
@@ -354,6 +360,9 @@ internal sealed partial class NativeHost : IDisposable
     {
         try
         {
+            if (ChromePipe.IsRelay(args)) return ChromePipe.Relay();
+            if (args is ["--register-chrome"] or ["--unregister-chrome"])
+                return RegisterChrome(args[0] == "--register-chrome");
             if(args.FirstOrDefault()=="--settings-child") return Child(args);
             int command=Array.FindIndex(Commands,args.Contains);
             using var mutex=new Mutex(true,"HaloTaskbarLyrics.SingleInstance",out var first);
@@ -390,6 +399,25 @@ internal sealed partial class NativeHost : IDisposable
             finally { if(apartment>=0) RoUninitialize(); }
         }
         catch(Exception ex) { App.Log("Native entry: "+ex); return 1; }
+    }
+
+    static int RegisterChrome(bool enable)
+    {
+        const string key = @"Software\Google\Chrome\NativeMessagingHosts\com.heyokay.halotaskbarlyrics";
+        string file = Path.Combine(AppContext.BaseDirectory, "com.heyokay.halotaskbarlyrics.json");
+        if (enable)
+        {
+            if (!File.Exists(file) || !File.Exists(Path.Combine(AppContext.BaseDirectory,"chrome","manifest.json"))) return 1;
+            using var registration = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key);
+            registration.SetValue("",file);
+        }
+        else
+        {
+            using var registration = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key,true);
+            if (registration?.GetValue("") is string current && string.Equals(current,file,StringComparison.OrdinalIgnoreCase))
+                registration.DeleteValue("",false);
+        }
+        return 0;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

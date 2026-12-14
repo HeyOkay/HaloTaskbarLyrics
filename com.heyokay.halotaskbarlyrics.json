@@ -1,0 +1,9 @@
+{
+  "name": "com.heyokay.halotaskbarlyrics",
+  "description": "HaloTaskbarLyrics Chrome media controls",
+  "path": "HaloTaskbarLyrics.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://icdihladhgepjohajheopbdkkdinkfgl/"
+  ]
+}

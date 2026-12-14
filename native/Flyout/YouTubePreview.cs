@@ -29,17 +29,23 @@ internal sealed class YouTubePreview(TrackInfo track)
     internal void Observe()
     {
         if (tab is { IsCompleted: false } || Site != null || Environment.TickCount64 < nextRead) return;
+        if (track.Site is { } name)
+        {
+            tab = Task.FromResult<MediaSite?>(new(name, !track.Video, track.YouTubeId));
+            return;
+        }
         nextRead = Environment.TickCount64 + 1000;
         tab = Task.Run(() => YouTubeTab.Find(track));
     }
 
-    internal async Task<CoverArt?> LoadAsync(MediaWatcher.CoverImage art, int target, CancellationToken token)
+    internal async Task<CoverArt?> LoadAsync(MediaWatcher.CoverImage? art, int target, CancellationToken token)
     {
-        if (!Eligible(track, art)) return null;
+        // A pinned background tab can have a verified URL but no Windows thumbnail.
+        if (art == null ? track.Tab == null || track.YouTubeId == null : !Eligible(track, art)) return null;
         Observe();
         if (tab == null || (await tab.WaitAsync(token))?.VideoId is not string id) return null;
-        if (cached is { } hit && verifiedHash == art.Hash)
-            return await Task.Run(() => CoverArt.Decode(hit, target, art.Width > 1.7 * art.Height), token);
+        if (cached is { } hit && verifiedHash == art?.Hash)
+            return await Task.Run(() => CoverArt.Decode(hit, target, art == null || art.Width > 1.7 * art.Height), token);
 
         foreach (var size in new[] { "maxresdefault", "hqdefault" })
         {
@@ -47,9 +53,9 @@ internal sealed class YouTubePreview(TrackInfo track)
             try
             {
                 var bytes = await Client.Value.GetByteArrayAsync($"https://img.youtube.com/vi/{id}/{size}.jpg", token);
-                var image = await Task.Run(() => Verify(bytes, art, target), token);
+                var image = await Task.Run(() => art == null ? CoverArt.Decode(bytes, target, true) : Verify(bytes, art, target), token);
                 if (image == null) continue;
-                if (bytes.Length <= 512 * 1024) { cached = bytes; verifiedHash = art.Hash; }
+                if (bytes.Length <= 512 * 1024) { cached = bytes; verifiedHash = art?.Hash; }
                 Diag.Write($"Video preview: YouTube {size}, matched");
                 return image;
             }

@@ -80,6 +80,11 @@ internal sealed partial class NativeLyricsFlyout
                     else if (changed && !song.Video && !art.Rectangular && art.Width < DisplaySize())
                         _ = FindLarger(art);
                 }
+                else if (song.YouTubeId != null && own == null && videoLoad == null && host.VideoPreview is { } direct)
+                {
+                    videoLoad = new();
+                    _ = FindVideo(direct, null, videoLoad.Token);
+                }
                 else if (delay != 0 && own == null && !triedFallback && host.ShowCaption)
                 {
                     triedFallback = true;
@@ -91,7 +96,7 @@ internal sealed partial class NativeLyricsFlyout
 
         int DisplaySize() => (int)Math.Ceiling(Box * fit * (monitor.Dpi == 0 ? 1 : monitor.Dpi / 96f));
 
-        async Task FindVideo(YouTubePreview video, MediaWatcher.CoverImage art, CancellationToken token)
+        async Task FindVideo(YouTubePreview video, MediaWatcher.CoverImage? art, CancellationToken token)
         {
             try
             {
@@ -101,7 +106,7 @@ internal sealed partial class NativeLyricsFlyout
                     if (!token.IsCancellationRequested && !video.HasId) CancelVideo();
                     return;
                 }
-                if (token.IsCancellationRequested || request != coverRequest || art.Hash != own)
+                if (token.IsCancellationRequested || request != coverRequest || art?.Hash != own)
                     image.Dispose();
                 else SetCover(image);
             }

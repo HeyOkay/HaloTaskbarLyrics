@@ -76,7 +76,7 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
 - **Player selection.** Click the source next to the speaker or press `P` in the panel.
   Select a player with the mouse or use the arrow keys and Enter. Esc closes the list.
   Expand or collapse Chrome with a click or the right and left arrow keys.
-  Each entry is a media session reported by Windows. Tabs sharing one session appear together.
+  Without the optional extension, tabs sharing a Windows media session appear together.
   Automatic selection resumes when the session closes or the widget restarts.
   Run `HaloTaskbarLyrics.exe --players` to open the list directly.
 - **Local lyrics.** Save `Artist - Title.lrc` in `Documents\Lyrics` or a subfolder.
@@ -91,6 +91,24 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
   details and track names, but no lyrics.
 
 Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
+
+## Separate Chrome tabs (optional)
+
+1. In PowerShell, from the extracted app folder, run `.\HaloTaskbarLyrics.exe --register-chrome`.
+2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select
+   the `chrome` subfolder next to the executable. Keep this folder in place.
+3. Reload existing VK and YouTube tabs and start each player once. In the widget press
+   `P`, expand **Chrome** and select the track. Press **Automatic** to release the selection.
+
+The extension picks one media player per tab, including paused players. Playback controls
+depend on the site and Chrome's autoplay rules. Players in embedded frames are excluded.
+For another HTTPS site click the extension and grant access to that site. Incognito is disabled.
+
+The extension sends the hostname, YouTube video ID where applicable, track metadata, position
+and available controls to the local widget via [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
+It has no network service. The widget's regular lyrics and artwork lookups still apply to the
+displayed track. To remove the integration, remove the extension and run
+`.\HaloTaskbarLyrics.exe --unregister-chrome`. Register again if you move the app.
 
 ## Sources and privacy
 

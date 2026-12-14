@@ -70,8 +70,16 @@ internal sealed partial class NativeLyricsFlyout
             if (row.Group) return new Choice(row, "Chrome", row.Count.ToString());
             var p = row.Player!;
             var title = p.Title.ReplaceLineEndings(" ");
-            if (row.Nested) return new Choice(row, TrimLabel(title, titleFace, 13, 240),
-                TrimLabel(p.Artist.ReplaceLineEndings(" "), textFace, 11, 240));
+            if (row.Nested)
+            {
+                var subtitle = p.Artist.ReplaceLineEndings(" ");
+                if (p.Site is string name)
+                    subtitle = SiteName(new MediaSite(name)) + (subtitle.Length == 0 ? "" : " · " + subtitle);
+                else if (players.Any(s => s.Tab != null))
+                    subtitle = "Windows" + (subtitle.Length == 0 ? "" : " · " + subtitle);
+                return new Choice(row, TrimLabel(title, titleFace, 13, 240),
+                    TrimLabel(subtitle, textFace, 11, 240));
+            }
             return new Choice(row, TrimLabel(PlayerName(p.Source), titleFace, 13, 260),
                 TrimLabel(title, textFace, 11, 260));
         }).ToArray();
@@ -79,7 +87,7 @@ internal sealed partial class NativeLyricsFlyout
         if (old != null)
         {
             int match = Array.FindIndex(choices, c => old.Row.Group ? c.Row.Group :
-                c.Row.Player?.Session.Equals(old.Row.Player!.Session) == true);
+                c.Row.Player?.SameTarget(old.Row.Player!) == true);
             focusedPlayer = match < 0 ? -1 : match + 1;
         }
         firstPlayer = Math.Min(firstPlayer, Math.Max(0, choices.Length - VisiblePlayers));

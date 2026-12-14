@@ -18,10 +18,11 @@ if ($NoRestore) { $options += '--no-restore' }
 dotnet publish $project -c Release --disable-build-servers -o $Destination @options
 if ($LASTEXITCODE) { throw 'Native AOT publish failed.' }
 
-foreach ($name in 'licenses','THIRD-PARTY-NOTICES.md','LICENSE','LICENSE-EXCEPTION.txt') {
+foreach ($name in 'licenses','THIRD-PARTY-NOTICES.md','LICENSE','LICENSE-EXCEPTION.txt','chrome','com.heyokay.halotaskbarlyrics.json') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $Destination -Recurse
 }
 foreach ($name in 'HaloTaskbarLyrics.exe','libSkiaSharp.dll','libHarfBuzzSharp.dll',
+    'chrome/manifest.json','chrome/page.js','chrome/content.js','chrome/background.js','chrome/popup.html','chrome/popup.js',
     'Microsoft.WindowsAppRuntime.dll','Microsoft.WindowsAppRuntime.Insights.Resource.dll',
     'HaloTaskbarLyrics.pri','HaloTaskbarLyrics.Settings.pri','HaloTaskbarLyrics.Settings/App.xbf',
     'Assets/GoogleSans/GoogleSans-400.ttf','Assets/GoogleSans/GoogleSans-700.ttf',

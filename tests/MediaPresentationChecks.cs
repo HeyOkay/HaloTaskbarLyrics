@@ -26,6 +26,22 @@ internal static class MediaPresentationChecks
         Check(PlayerRow.Build([a], true) is [{ Count: 1 }, { Nested: true }] &&
             PlayerRow.Build([other], true) is [{ Group: false, Nested: false }] &&
             PlayerRow.Build([], false).Length == 0, "One Chrome session, standalone and empty lists");
+        var id = new BrowserTabId(1, Guid.NewGuid());
+        var second = id with { Profile = 2 };
+        using var state = System.Text.Json.JsonDocument.Parse("""
+            {"site":"vk.com","youtube":"AbCdEFG1234","title":"Same song","artist":"Artist",
+             "playing":true,"duration":211,"position":221,"canPlay":true,"canSeek":true}
+            """);
+        var vk = ChromeTabs.Parse(state.RootElement,id)!;
+        Check(vk.Track.Site == "VK Music" && vk.Track.YouTubeId == null && vk.Position == vk.Track.Duration &&
+            vk.Controls.CanPlayPause && vk.Controls.CanSeek && !vk.Controls.CanNext, "VK metadata and capabilities");
+        var tab2 = vk with { Track = vk.Track with { Tab = second, Site = "YouTube" }, Playing = false };
+        var merged = MediaWatcher.MergePlayers([other,a],[vk,tab2],second);
+        Check(merged.Length == 3 && merged[0] == other && merged[1].Tab == id && merged[2].Selected &&
+            !merged[1].SameTarget(merged[2]), "No SMTC duplicate, same song in multiple tabs remains selectable");
+        Check(MediaWatcher.MergePlayers([b],[vk],null).Length == 2 &&
+            MediaWatcher.MergePlayers([a],[],null).Single() == a, "Keep pinned Windows controls and extension-free fallback");
+        Console.WriteLine("OK Chrome tabs, VK controls, multiple profiles, Windows fallback");
     }
 
     internal static void Run()
