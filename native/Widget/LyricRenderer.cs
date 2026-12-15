@@ -199,7 +199,8 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                     if (exit) fade *= Math.Max(0, 1 - progress / (line.Slow ? .7 : .5));
                     double phase = host.Snapshot?.Playing == true ? seconds : Math.Floor(seconds * 30) / 30;
                     mask.DrawGlow(canvas, x, y, scale, palette, line.Fill, phase, glow,
-                        SungGlow.Opacity * fade * alpha, line.Fresh);
+                        SungGlow.Opacity * fade * alpha, line.Fresh,
+                        line.Caption ? LyricGlow.CaptionFocus(phase - line.Entered) : -1);
                 }
                 else if (!prefs.Glow && age >= .42 && (!exit || line.Slow))
                 {

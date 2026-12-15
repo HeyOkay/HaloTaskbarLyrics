@@ -102,13 +102,15 @@ internal sealed partial class WidgetSurface : IDisposable
     // The entire Start slot is interactive. Leave clean sampling bands above
     // and below the glyph. The centre is fully opaque even before the first
     // animation frame, so the Windows logo never leaks through the stroke.
-    internal unsafe void Background(bool light, int edgeGap = 0)
+    internal unsafe void Background(bool light, int edgeGap = 0, bool moving = false, bool highlighted = false)
     {
         var buffer = new Span<uint>((void*)pixels, Width * Height);
         buffer.Fill(light ? 0x01010101u : 0x01000000u);
         if (material == null) return;
         int skip = margin * Width;
-        MemoryMarshal.Cast<SKColor, uint>(material.Colors.AsSpan(skip, buffer.Length - 2 * skip))
+        var face = !Sampled ? material.Colors : highlighted ? material.HighlightColors :
+            moving ? material.MovingColors : material.Colors;
+        MemoryMarshal.Cast<SKColor, uint>(face.AsSpan(skip, buffer.Length - 2 * skip))
             .CopyTo(buffer[skip..]);
         if (edgeGap == 0) return;
         var colors = MemoryMarshal.Cast<SKColor, uint>(material.Colors);
@@ -118,6 +120,14 @@ internal sealed partial class WidgetSurface : IDisposable
             colors.Slice(upper, edgeGap).CopyTo(buffer[upper..]);
             colors.Slice(lower, edgeGap).CopyTo(buffer[lower..]);
         }
+    }
+
+    internal unsafe void Highlight(in WidgetHighlight highlight, float center, int slot,
+        float scale, bool light, int band = 0)
+    {
+        if (highlight.Visible)
+            highlight.Paint(new Span<uint>((void*)pixels, Width * Height), Width, Height,
+                center, slot, scale, light, band);
     }
 
     internal void Present(nint hwnd, int left, int y, int width)

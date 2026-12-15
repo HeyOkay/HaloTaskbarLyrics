@@ -92,11 +92,15 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
 
 Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
 
-### Likes in Yandex Music for Windows
+### Likes and dislikes in Yandex Music for Windows
 
-The heart appears only for the Yandex Music desktop app. The widget checks the
-track title and artist before using the player's accessible Like button. If the
-heart is missing, fully quit Yandex Music from the tray, restart it with
+The desktop app shows a crossed-out heart on the left and a heart on the right in
+the flyout. The widget checks the title and artist before using the player's
+accessible rating buttons. Disliking a song in My Vibe may skip to the next track.
+Dimmed ratings indicate stale or missing controls. If the player is minimized,
+clicking either button briefly restores it without focus, checks the song,
+toggles the rating and minimizes the window unless you switched to it.
+If the buttons are missing, fully quit Yandex Music from the tray, restart it with
 `--force-renderer-accessibility`, open the player window and play a track.
 
 ## Separate Chrome tabs (optional)

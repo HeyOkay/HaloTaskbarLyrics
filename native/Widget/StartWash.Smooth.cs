@@ -89,6 +89,12 @@ internal sealed partial class StartWash
             }
         }
         tile.NotifyPixelsChanged();
+        DrawCached(canvas, tile);
+    }
+
+    internal void DrawCached(SKCanvas canvas, SKBitmap tile)
+    {
+        var clip = canvas.DeviceClipBounds;
         canvas.Save();
         canvas.ResetMatrix();
         beat.Color = SKColors.White;

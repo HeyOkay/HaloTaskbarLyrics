@@ -339,6 +339,23 @@ internal static class CoverageChecks
         if (lit < 2 * baseLight || baseLight == 0 || !settled.AsSpan().SequenceEqual(Front(0)))
             throw new Exception($"Fresh glow strength or decay at {scale}");
 
+        SKColor[] Caption(double time)
+        {
+            canvas.Clear(SKColors.Transparent);
+            glow.Draw(canvas, 0, h / 2, scale, 0, w, palette, 1, time, 1, .5,
+                trail: 60 * scale, captionFocus: LyricGlow.CaptionFocus(.42 + time));
+            canvas.Flush();
+            return bitmap.Pixels;
+        }
+        var left = Caption(0);
+        var right = Caption(3.2);
+        long Weight(SKColor[] frame, bool start) =>
+            frame.Where((_, i) => start ? i % w < w / 4 : i % w >= w * 3 / 4).Sum(p => (long)p.Alpha);
+        if (Weight(left, true) <= Weight(right, true) || Weight(right, false) <= Weight(left, false) ||
+            !left.AsSpan().SequenceEqual(Caption(6.4)) || !Caption(1.6).AsSpan().SequenceEqual(Caption(4.8)) ||
+            !settled.AsSpan().SequenceEqual(Front(0)))
+            throw new Exception($"Title haze did not reverse cleanly or leaked into the lyric at {scale}");
+
         // A two-part lyric has one moving highlight. After the wrap the
         // first part releases its last letters while the next part lights up.
         SKColor[] Wrapped(double fill, int part, float boost)

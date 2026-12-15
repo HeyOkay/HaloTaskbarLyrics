@@ -325,7 +325,54 @@ internal static class MediaPresentationChecks
             !YandexLike.Matches("Song", "Artist", ["Other"], ["Artist", "Song"]) &&
             !YandexLike.Matches("Song", "Artist", ["Song", "Artist"], []),
             "My Vibe title must be in the player and artists in the adjacent links");
-        Console.WriteLine("OK desktop-only heart, player bar and My Vibe identity checks");
+        string duo = YandexLike.ArtistCaption(["Oliver Tree", ", ", "Robin Schulz"]);
+        Check(YandexLike.Matches("Miss You", "Oliver Tree, Robin Schulz", ["Miss You"], [duo]) &&
+            YandexLike.Matches("Miss You", "Oliver Tree, Robin Schulz", ["Miss You", duo], null) &&
+            !YandexLike.Matches("Miss You", "Oliver Tree", ["Miss You"], [duo]),
+            "Artist menu preserves all names and rejects a partial match");
+        Check(YandexLike.Identify("I don't like it") == Rating.Dislike &&
+            YandexLike.Identify("Не нравится") == Rating.Dislike &&
+            YandexLike.Identify("Нравится") == Rating.Like &&
+            YandexLike.Identify("Unlike") == Rating.Like &&
+            YandexLike.Identify("Like playlist") == null, "Exact player rating controls");
+        Check(YandexLike.ReadState(1048576, "check") == false &&
+            YandexLike.ReadState(1048584, "uncheck") == true &&
+            YandexLike.ReadState(1048584, "check") == null &&
+            YandexLike.ReadState(1048577, "check") == null &&
+            YandexLike.ReadState(1048576, "") == null, "Reject stale and unavailable rating controls");
+        var ratings = new PlayerRatings(null, false);
+        Check(ratings[Rating.Like] == null && ratings[Rating.Dislike] == false, "Independent rating states");
+        var stale = new PlayerRatings(null, null, 123);
+        var cached = new PlayerRatings(true, false, 123);
+        Check(cached.NeedsRestore && !cached.Unknown && cached.Like == true &&
+            cached.WithRating(Rating.Like, false) == new PlayerRatings(false, false),
+            "A minimized player can show its last reading but must wake before every toggle");
+        Check(stale.NeedsRestore && stale.Available(Rating.Dislike) && stale.Available(Rating.Like) &&
+            stale[Rating.Like] == null && stale[Rating.Dislike] == null &&
+            !ratings.NeedsRestore && !ratings.Available(Rating.Like) && ratings.Available(Rating.Dislike),
+            "Stale minimized player offers restore without a writable rating");
+        var whole = HeartBreak.At(0);
+        var broken = HeartBreak.At(HeartBreak.Flight * .45);
+        var endBreak = HeartBreak.At(HeartBreak.Duration);
+        Check(whole.Split == 0 && whole.Opacity == 1 && whole.Outline == 0 &&
+            broken.Split is > 2.4f and < 2.7f && broken.Angle is > 0 and < 5 && broken.Opacity > .8f && broken.Outline == 0 &&
+            HeartBreak.At(.38).Opacity > .15f && HeartBreak.At(.44).Opacity > 0 &&
+            HeartBreak.At(.46).Opacity == 0 && HeartBreak.At(.46).Outline < 1 &&
+            endBreak.Angle <= 8 && Math.Abs(endBreak.Split - 4.2f) < .001f &&
+            endBreak.Opacity == 0 && endBreak.Outline == 1 && endBreak.Drop > broken.Drop,
+            "Unlike separates the filled glyph once and resolves to its empty outline");
+        for (int step = 0; step <= 100; step++)
+        {
+            var frame = HeartBreak.At(HeartBreak.Duration * step / 100);
+            Check(frame.Opacity * frame.Outline < .02f, "Broken heart and outline do not overlap at high opacity");
+        }
+        var liked = new PlayerRatings(false, true).WithRating(Rating.Like, true);
+        Check(liked == new PlayerRatings(true, false) &&
+            liked.WithRating(Rating.Like, false) == new PlayerRatings(false, false) &&
+            liked.WithRating(Rating.Dislike, true) == new PlayerRatings(false, true) &&
+            ratings.WithRating(Rating.Dislike, true) == new PlayerRatings(null, true),
+            "Accepted rating updates both glyphs while preserving missing controls");
+        Console.WriteLine("OK desktop-only ratings, player bar and My Vibe identity checks");
         Check(smtcVk.Track is { Site: "VK Music", Tab: null } && smtcVk.Track.Identity == id &&
             MediaWatcher.WithTabDetails(windows,[vk,tab2]).Track.Site == null &&
             MediaWatcher.WithTabDetails(windows with { Track = windows.Track with { Source = "YandexMusic" } },[vk]).Track.Site == null,

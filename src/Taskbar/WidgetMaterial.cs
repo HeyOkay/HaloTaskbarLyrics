@@ -95,37 +95,59 @@ internal sealed class WidgetMaterial(int width, int height)
     // Both the child and the persistent cover draw this premultiplied BGRA
     // mask. Fade only the outside of the slot into the actual Explorer
     // material. Keep a solid square over the entire native logo.
-    byte[]? mask;
+    // Explorer's XAML logo can lead the moving cover by several frames.
+    // Prepare both profiles from the same tint, never from faded pixels.
+    internal readonly SKColor[] MovingColors = new SKColor[width * height];
+    internal readonly SKColor[] HighlightColors = new SKColor[width * height];
+    byte[]? mask, travelMask;
     int maskMargin, maskGap;
     internal void Feather(int margin, int edgeGap)
     {
-        if (mask == null || maskMargin != margin || maskGap != edgeGap)
+        if (mask == null || travelMask == null || maskMargin != margin || maskGap != edgeGap)
         {
             mask = new byte[width * height];
+            travelMask = new byte[width * height];
             maskMargin = margin;
             maskGap = edgeGap;
             float cx = (width + edgeGap) * .5f, cy = height * .5f;
-            float core = MathF.Ceiling(Math.Max(height, width - edgeGap) * .23f);
-            float blend = MathF.Max(1, MathF.Min(cx - edgeGap, cy - margin) - core);
+            float half = cx - edgeGap;
+            // A stock 24 DIP logo in a 44 DIP slot needs more coverage
+            // than the compact glyph. Leave room for DPI rounding.
+            float core = MathF.Ceiling(MathF.Min(height, width - edgeGap) * .32f);
+            float blendY = MathF.Max(1, cy - margin - core);
+            float blendX = MathF.Max(1, half - core);
+            float travel = MathF.Max(1, half * .10f);
             for (int y = margin; y < height - margin; y++)
             for (int x = 0; x < width; x++)
             {
-                float dx = MathF.Max(0, MathF.Abs(x + .5f - cx) - core);
-                float dy = MathF.Max(0, MathF.Abs(y + .5f - cy) - core);
-                float t = Math.Clamp(1 - MathF.Sqrt(dx * dx + dy * dy) / blend, 0, 1);
-                // Two overlapping masks combine to 1 - (1 - alpha)^2.
-                float a = 1 - MathF.Sqrt(MathF.Max(0, 1 - t * t * (3 - 2 * t)));
-                mask[y * width + x] = x < edgeGap ? (byte)255 : (byte)Math.Max(1, (int)MathF.Round(a * 255));
+                float edge = half - MathF.Abs(x + .5f - cx);
+                float dy = MathF.Max(0, MathF.Abs(y + .5f - cy) - core) / blendY;
+                mask[y * width + x] = x < edgeGap ? (byte)255 : Opacity(edge, blendX, dy);
+                travelMask[y * width + x] = x < edgeGap ? (byte)255 : Opacity(edge, travel, dy);
             }
         }
         for (int i = margin * width; i < (height - margin) * width; i++)
         {
-            byte a = mask[i];
-            if (a == 255) continue;
             var c = Colors[i];
-            Colors[i] = new((byte)((c.Red * a + 127) / 255), (byte)((c.Green * a + 127) / 255),
-                (byte)((c.Blue * a + 127) / 255), a);
+            // Windows paints its own selected plate behind Start. Even the
+            // outermost row of our rim needs a clean, opaque background.
+            HighlightColors[i] = c;
+            MovingColors[i] = Premultiply(c, travelMask[i]);
+            Colors[i] = Premultiply(c, mask[i]);
         }
+
+        static byte Opacity(float edge, float blend, float dy)
+        {
+            float dx = MathF.Max(0, 1 - edge / blend);
+            float t = Math.Clamp(1 - MathF.Sqrt(dx * dx + dy * dy), 0, 1);
+            // Two overlapping masks combine to 1 - (1 - alpha)^2.
+            float a = 1 - MathF.Sqrt(MathF.Max(0, 1 - t * t * (3 - 2 * t)));
+            return (byte)Math.Max(1, (int)MathF.Round(a * 255));
+        }
+
+        static SKColor Premultiply(SKColor c, byte a) => a == 255 ? c :
+            new((byte)((c.Red * a + 127) / 255), (byte)((c.Green * a + 127) / 255),
+                (byte)((c.Blue * a + 127) / 255), a);
     }
 
     private Vector3 Tint(int x, int y, int margin) =>

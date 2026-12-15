@@ -3,6 +3,18 @@ using System.Runtime.InteropServices;
 
 namespace TaskbarLyrics;
 
+internal enum Rating { Like, Dislike }
+internal readonly record struct PlayerRatings(bool? Like, bool? Dislike, nint RestoreWindow = 0)
+{
+    internal bool? this[Rating kind] => kind == Rating.Like ? Like : Dislike;
+    internal bool NeedsRestore => RestoreWindow != 0;
+    internal bool Unknown => Like == null && Dislike == null;
+    internal bool Available(Rating kind) => NeedsRestore || this[kind].HasValue;
+    internal PlayerRatings WithRating(Rating kind, bool enabled) => kind == Rating.Like
+        ? new(enabled, enabled && Dislike.HasValue ? false : Dislike)
+        : new(enabled && Like.HasValue ? false : Like, enabled);
+}
+
 // Read the local Electron player's accessibility tree on a worker. The
 // main window keeps its MSAA tree even when the child renderer HWND goes away.
 internal static class YandexLike
@@ -12,36 +24,48 @@ internal static class YandexLike
     internal static bool Supports(TrackInfo track) => track.Identity == null &&
         string.Equals(track.Source, "ru.yandex.desktop.music", StringComparison.OrdinalIgnoreCase);
 
-    internal static Task<bool?> ReadAsync(string title, string artist) =>
-        Task.Run(() => Access(title, artist, null));
+    internal static Task<PlayerRatings?> ReadAsync(string title, string artist) =>
+        Task.Run(() => Access(title, artist, null, false));
 
-    internal static async Task<bool> SetAsync(string title, string artist, bool liked)
+    // SW_SHOWNOACTIVATE keeps the flyout in front. Only restore on a
+    // deliberate click, never during a background rating poll.
+    internal static bool Restore(nint window) =>
+        window != 0 && IsIconic(window) && IsWindowVisible(window) && IsPlayer(window) &&
+        ShowWindowAsync(window, 4);
+
+    internal static void MinimizeAgain(nint window)
     {
-        if (await Task.Run(() => Access(title, artist, liked)).ConfigureAwait(false) != liked) return false;
-        // Never repeat a toggle. Wait for the player to report the new state.
-        for (int i = 0; i < 4; i++)
-        {
-            await Task.Delay(180).ConfigureAwait(false);
-            if (await ReadAsync(title, artist).ConfigureAwait(false) == liked) return true;
-        }
-        return false;
+        // If the user switched to the player, leave it in their hands.
+        if (window != 0 && !IsIconic(window) && IsWindowVisible(window) &&
+            IsPlayer(window) && GetForegroundWindow() != window)
+            ShowWindowAsync(window, 7); // SW_SHOWMINNOACTIVE
     }
 
-    static bool? Access(string title, string artist, bool? desired)
+    internal static async Task<PlayerRatings?> SetAsync(string title, string artist, Rating kind, bool desired)
+    {
+        var before = await Task.Run(() => Access(title, artist, kind, desired)).ConfigureAwait(false);
+        // An accepted action can take several frames to reach Electron's
+        // accessibility tree. The flyout verifies it without blocking paint.
+        return before?.WithRating(kind, desired);
+    }
+
+    static PlayerRatings? Access(string title, string artist, Rating? kind, bool desired)
     {
         if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(artist) ||
-            !gate.Wait(desired == null ? 0 : 150)) return null;
+            !gate.Wait(kind == null ? 0 : 150)) return null;
         try
         {
             if (CoInitializeEx(0, 0) < 0) return null;
             try
             {
-                nint window = 0;
+                nint window = 0, minimized = 0;
                 for (int i = 0; i < 128; i++)
                 {
                     window = FindWindowExW(0, window, "Chrome_WidgetWin_1", null);
                     if (window == 0) break;
                     if (!IsPlayer(window)) continue;
+                    bool asleep = kind == null && IsIconic(window) && IsWindowVisible(window);
+                    if (asleep) minimized = window;
                     Guid iid = Accessible;
                     if (AccessibleObjectFromWindow(window, -4, ref iid, out nint root) < 0 || root == 0) continue;
                     try
@@ -49,12 +73,20 @@ internal static class YandexLike
                         int budget = 80;
                         nint pane = FindPlayer(root, 0, ref budget);
                         if (pane == 0) continue;
-                        try { return Inspect(pane, title, artist, desired); }
+                        try
+                        {
+                            var result = Inspect(pane, title, artist, kind, desired);
+                            // Electron may expose the correct song but a frozen
+                            // check state after the first toggle. Wake it on
+                            // subsequent clicks as well, never while polling.
+                            if (asleep && result is { } known) return known with { RestoreWindow = window };
+                            if (result != null || kind != null) return result;
+                        }
                         finally { Marshal.Release(pane); }
                     }
                     finally { Marshal.Release(root); }
                 }
-                return null;
+                return minimized == 0 ? null : new PlayerRatings(null, null, minimized);
             }
             finally { CoUninitialize(); }
         }
@@ -78,7 +110,7 @@ internal static class YandexLike
         finally { CloseHandle(process); }
     }
 
-    const int Document = 15, Pane = 16, Group = 20, Link = 30, Button = 43, Text = 41;
+    const int Document = 15, Pane = 16, Group = 20, Link = 30, Button = 43, Text = 41, MenuButton = 57;
     const int Name = 10, Role = 13, State = 14, Action = 20;
 
     static bool IsPlayerPane(string name) => name is "Player" or "Плеер";
@@ -118,6 +150,11 @@ internal static class YandexLike
     static string Clean(string text) => string.Join(' ', text.Replace('—', '-').Replace('–', '-')
         .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
+    // Duets use a menu button containing separate text nodes for each
+    // name and the commas between them. A solo artist is usually a link.
+    internal static string ArtistCaption(IEnumerable<string> parts) =>
+        string.Join(", ", parts.Select(Clean).Where(part => part is not ("" or ",")));
+
     internal static bool Matches(string title, string artist, List<string> playerText, List<string>? vibeArtists)
     {
         var track = Clean(title);
@@ -128,16 +165,34 @@ internal static class YandexLike
         return string.Equals(string.Join(", ", vibeArtists), performer, StringComparison.OrdinalIgnoreCase);
     }
 
-    static bool? Inspect(nint pane, string title, string artist, bool? desired)
+    internal static Rating? Identify(string label) => label switch
+    {
+        "Like" or "Unlike" or "Нравится" or "Убрать лайк" => Rating.Like,
+        "I don't like it" or "I don’t like it" or "Dislike" or "Remove dislike" or
+        "Не нравится" or "Мне не нравится" or "Убрать дизлайк" => Rating.Dislike,
+        _ => null
+    };
+
+    internal static bool? ReadState(int state, string action)
+    {
+        if (state < 0 || (state & 0x8021) != 0 || action.Length == 0) return null;
+        bool selected = (state & 0x18) != 0;
+        if ((action == "check" && selected) || (action == "uncheck" && !selected)) return null;
+        return selected;
+    }
+
+    static bool? ReadButton(nint button) => button == 0 ? null : ReadState(Number(button, State), Label(button, Action));
+
+    static PlayerRatings? Inspect(nint pane, string title, string artist, Rating? kind, bool desired)
     {
         int budget = 80;
         var labels = new List<string>();
         bool vibe = IsVibePane(Label(pane));
         List<string>? artistLinks = vibe ? [] : null;
         bool foundPlayer = !vibe;
-        nint like = 0;
+        nint like = 0, dislike = 0;
         bool previous = false, next = false;
-        bool Scan(nint node, int level, bool inPlayer, bool inLink = false)
+        bool Scan(nint node, int level, bool inPlayer, bool inLink = false, List<string>? parts = null)
         {
             int count = Count(node);
             if (count < 0 || count > 24 || level > 10) return false;
@@ -156,27 +211,38 @@ internal static class YandexLike
                             if (!Scan(child, level + 1, true)) return false;
                             break;
                         case Group:
-                            if (!Scan(child, level + 1, inPlayer, inLink)) return false;
+                            if (!Scan(child, level + 1, inPlayer, inLink, parts)) return false;
                             break;
                         case Link:
-                            if (!Scan(child, level + 1, inPlayer, true)) return false;
+                            if (!Scan(child, level + 1, inPlayer, true, parts)) return false;
+                            break;
+                        case MenuButton when parts == null && (inPlayer || vibe):
+                            string menu = Label(child);
+                            if (!menu.Contains("artist", StringComparison.OrdinalIgnoreCase) &&
+                                !menu.Contains("исполнител", StringComparison.OrdinalIgnoreCase) &&
+                                !menu.Contains("артист", StringComparison.OrdinalIgnoreCase)) break;
+                            var names = new List<string>();
+                            if (!Scan(child, level + 1, inPlayer, false, names)) return false;
+                            string caption = ArtistCaption(names);
+                            if (caption.Length > 0) (inPlayer ? labels : artistLinks!).Add(caption);
                             break;
                         case Text:
-                            if (inPlayer) labels.Add(Clean(Label(child)));
+                            if (parts != null) parts.Add(Label(child));
+                            else if (inPlayer) labels.Add(Clean(Label(child)));
                             else if (inLink && artistLinks != null && Clean(Label(child)) is { Length: > 0 } artistName &&
                                 !artistLinks.Contains(artistName, StringComparer.OrdinalIgnoreCase))
                                 artistLinks.Add(artistName);
                             break;
                         case Button when inPlayer:
-                            switch (Label(child))
+                            var label = Label(child);
+                            if (label is "Previous song" or "Предыдущий трек") previous = true;
+                            else if (label is "Next song" or "Следующий трек") next = true;
+                            else if (Identify(label) is { } rating)
                             {
-                                case "Previous song" or "Предыдущий трек": previous = true; break;
-                                case "Next song" or "Следующий трек": next = true; break;
-                                case "Like" or "Unlike" or "Нравится" or "Убрать лайк":
-                                    if (like != 0) return false;
-                                    Marshal.AddRef(child);
-                                    like = child;
-                                    break;
+                                ref nint button = ref (rating == Rating.Like ? ref like : ref dislike);
+                                if (button != 0) return false;
+                                Marshal.AddRef(child);
+                                button = child;
                             }
                             break;
                     }
@@ -187,18 +253,21 @@ internal static class YandexLike
         }
         try
         {
-            if (!Scan(pane, 0, !vibe) || !foundPlayer || !previous || !next || like == 0) return null;
+            if (!Scan(pane, 0, !vibe) || !foundPlayer || !previous || !next) return null;
             if (!Matches(title, artist, labels, artistLinks)) return null;
 
-            int state = Number(like, State);
-            if (state < 0 || (state & 0x8021) != 0) return null; // invisible, mixed, disabled
-            bool liked = (state & 0x18) != 0; // pressed/checked
-            if (Label(like, Action) is not { Length: > 0 } action ||
-                (action == "check" && liked) || (action == "uncheck" && !liked)) return null;
-            if (desired == null || desired == liked) return liked;
-            return Invoke(like) ? desired : null;
+            var pair = new PlayerRatings(ReadButton(like), ReadButton(dislike));
+            if (pair == default) return null;
+            if (kind == null) return pair;
+            if (pair[kind.Value] is not bool selected) return null;
+            if (selected == desired) return pair;
+            return Invoke(kind == Rating.Like ? like : dislike) ? pair : null;
         }
-        finally { if (like != 0) Marshal.Release(like); }
+        finally
+        {
+            if (like != 0) Marshal.Release(like);
+            if (dislike != 0) Marshal.Release(dislike);
+        }
     }
 
     // Native x64 IAccessible ABI (OleAcc.h). Child dispatch interfaces
@@ -251,11 +320,15 @@ internal static class YandexLike
         finally { if (text != 0) Marshal.FreeBSTR(text); }
     }
     static unsafe bool Invoke(nint node) =>
-        ((delegate* unmanaged[Stdcall]<nint, Variant, int>)Method(node, 25))(node, Self) == 0;
+        ((delegate* unmanaged[Stdcall]<nint, Variant, int>)Method(node, 25))(node, Self) >= 0;
 
     [DllImport("user32", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern nint FindWindowExW(nint parent, nint after, string cls, string? name);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int pid);
+    [DllImport("user32")] static extern bool IsIconic(nint window);
+    [DllImport("user32")] static extern bool IsWindowVisible(nint window);
+    [DllImport("user32")] static extern bool ShowWindowAsync(nint window, int command);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
     [DllImport("kernel32")] static extern nint OpenProcess(int access, bool inherit, int pid);
     [DllImport("kernel32", ExactSpelling = true)] static extern unsafe bool QueryFullProcessImageNameW(nint process, int flags, char* buffer, ref int length);
     [DllImport("kernel32")] static extern bool CloseHandle(nint process);

@@ -415,7 +415,7 @@ internal static class LayoutChecks
             Assert(c.Alpha==255 && c.Green==(y==0 ? 80 : 48), "Start edge strip");
         }
         Console.WriteLine("OK taskbar docking, DPI, reversal, opaque Start material and edge");
-        foreach (var (w,h) in new[] { (45,48), (56,60), (68,72), (83,72), (90,96), (68,54) })
+        foreach (var (w,h) in new[] { (44,48), (45,48), (55,60), (56,60), (68,72), (83,72), (90,96), (68,54), (132,144) })
         {
             int margin = h / 12;
             var background = new WidgetMaterial(w,h);
@@ -424,11 +424,20 @@ internal static class LayoutChecks
             {
                 background.Update(sample,margin,tint,tint);
                 background.Feather(margin,0);
-                int core = (int)Math.Ceiling(Math.Max(w,h) * .21);
+                int core = (int)Math.Ceiling(Math.Min(w,h) * .29);
                 for (int y = margin; y < h-margin; y++)
                 for (int x = 0; x < w; x++)
                 {
                     var c = background.Colors[y*w+x];
+                    var moving = background.MovingColors[y*w+x];
+                    var plate = background.HighlightColors[y*w+x];
+                    Assert(plate.Alpha == 255 && plate.Red == 208 && plate.Green == 236 && plate.Blue == 191,
+                        "No native Start selection can bleed through the highlighted plate");
+                    Assert(moving.Alpha >= c.Alpha, "Start motion must not uncover the idle mask");
+                    // A 125% recording shows the two blue bars up to 24px
+                    // away from the custom glyph centre in a 55px slot.
+                    if (Math.Abs(x+.5-w*.5) <= w * 24d/55 && Math.Abs(y+.5-h*.5) <= core)
+                        Assert(moving.Alpha == 255, "Opaque leading and trailing edges during taskbar motion");
                     Assert(c.Alpha > 0 && c.Red <= c.Alpha && c.Green <= c.Alpha && c.Blue <= c.Alpha, "Premultiplied clickable Start mask");
                     if (Math.Abs(x+.5-w*.5) <= core && Math.Abs(y+.5-h*.5) <= core)
                         Assert(c.Alpha == 255, "Opaque native Start logo area");
@@ -437,5 +446,36 @@ internal static class LayoutChecks
             }
         }
         Console.WriteLine("OK Start mask, logo coverage, soft edges and premultiplied alpha");
+        foreach (bool light in new[] { true, false })
+        {
+            var highlight = new WidgetHighlight();
+            float hoverAlpha = light ? 128 : 15;
+            Assert(highlight.Update(0, true, false, light, true) && highlight.Active && highlight.Fill == 0,
+                "Immediate rim, animated fill");
+            highlight.Update(41.5, false, false, light, true);
+            Assert(!highlight.Active && highlight.Fill == hoverAlpha / 2 && highlight.Moving, "Continuous reversal");
+            highlight.Update(124.5, false, false, light, true);
+            Assert(!highlight.Visible && !highlight.Moving, "Highlight release");
+            highlight.Update(200, true, true, light, false);
+            Assert(highlight.Fill == (light ? 76 : 10) && !highlight.Moving, "Instant pressed feedback");
+            highlight.Update(215, true, false, light, true);
+            highlight.Update(298, true, false, light, true);
+            Assert(highlight.Fill == hoverAlpha && !highlight.Moving, "83 ms press release");
+            foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f, 3f })
+            {
+                int side = (int)(48 * scale), margin = (int)(4 * scale), mid = side / 2;
+                var frame = new uint[side * side];
+                highlight.Paint(frame, side, side, mid, (int)(44 * scale), scale, light, margin);
+                Assert(frame[mid * side + mid] >> 24 == hoverAlpha, "Highlight centre");
+                Assert(frame[margin * side + mid] >> 24 == (light ? 15 : 26), "Upper rim");
+                for (int i = 0; i < side; i++)
+                {
+                    bool inside = i >= margin && i < side - margin;
+                    Assert((frame[mid * side + i] != 0) == inside && (frame[i * side + mid] != 0) == inside,
+                        "Square highlight must preserve backdrop sampling bands");
+                }
+            }
+        }
+        Console.WriteLine("OK Halo highlights, pressed fill, transition reversal and DPI");
     }
 }

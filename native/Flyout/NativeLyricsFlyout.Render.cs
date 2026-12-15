@@ -185,6 +185,80 @@ internal sealed partial class NativeLyricsFlyout
         artistLabel.Set(artist, new(left, 12, sourceLeft - left - 12, Measure(artist, textFace, 12)), now);
     }
 
+    SKPath? dislikeGap;
+    SKPath? heartHalf;
+    readonly SKPaint slashInk = new()
+    {
+        IsAntialias = true, Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round, StrokeWidth = 1.1f
+    };
+
+    // Both controls share the same supersampled heart. Cut a transparent
+    // diagonal through both states so the slash stays legible when filled.
+    void DrawRating(SKCanvas canvas, bool negative, bool over)
+    {
+        if (!negative && like.Selected == false && now - breakAt < HeartBreak.Duration)
+        {
+            DrawBrokenHeart(canvas, HeartBreak.At(now - breakAt), over);
+            return;
+        }
+        float fill = Smooth(negative ? dislike.Fill : like.Fill);
+        canvas.Scale(1 + .09f * MathF.Sin(fill * MathF.PI));
+        var color = over ? accent : Mix(foreground, accent, fill);
+        if (!over && PendingRatingInfo && fill == 0 && (NeedsRestore || emptyReads >= 3))
+            color = Alpha(color, .6f);
+        if (negative)
+        {
+            if (dislikeGap == null)
+            {
+                using var gap = new SKPathBuilder();
+                gap.MoveTo(-10, -8);
+                gap.LineTo(-8, -10);
+                gap.LineTo(10, 8);
+                gap.LineTo(8, 10);
+                gap.Close();
+                dislikeGap = gap.Detach();
+            }
+            canvas.Save();
+            canvas.ClipPath(dislikeGap, SKClipOperation.Difference, true);
+        }
+        if (fill < 1) Label(canvas, "\uEB51", icons, 16, 0, 0, color, true, over);
+        if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill), true, true);
+        if (!negative) return;
+        canvas.Restore();
+        slashInk.Color = color;
+        canvas.DrawLine(-6.9f, -6.9f, 6.9f, 6.9f, slashInk);
+    }
+
+    void DrawBrokenHeart(SKCanvas canvas, HeartBreak frame, bool over)
+    {
+        if (heartHalf == null)
+        {
+            using var half = new SKPathBuilder();
+            half.MoveTo(-22, -22);
+            half.LineTo(0, -22);
+            half.LineTo(0, -4);
+            half.LineTo(-1.6f, -.8f);
+            half.LineTo(1.25f, .4f);
+            half.LineTo(0, 4.2f);
+            half.LineTo(0, 22);
+            half.LineTo(-22, 22);
+            half.Close();
+            heartHalf = half.Detach();
+        }
+        if (frame.Outline > 0)
+            Label(canvas, "\uEB51", icons, 16, 0, 0, Alpha(over ? accent : foreground, frame.Outline), true, over);
+        for (int side = -1; side <= 1; side += 2)
+        {
+            canvas.Save();
+            canvas.Translate(side * frame.Split, frame.Drop);
+            canvas.RotateDegrees(side * frame.Angle, side * 3.5f, 0);
+            canvas.ClipPath(heartHalf, side < 0 ? SKClipOperation.Intersect : SKClipOperation.Difference, true);
+            Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, frame.Opacity), true, true);
+            canvas.Restore();
+        }
+    }
+
     void DrawPlayer(SKCanvas canvas)
     {
         titleLabel.Draw(canvas, smoothInk, titleFace, TitleY + BaselineOffset(titleFace, 13), foreground, ink, Scale * fit);
@@ -232,14 +306,15 @@ internal sealed partial class NativeLyricsFlyout
         foreach (var b in Buttons)
         {
             bool enabled = Enabled(b.Button);
-            if (b.Button == Target.Like && visibleLike == null) continue;
+            if (b.Button == Target.Like && like.Selected == null ||
+                b.Button == Target.Dislike && dislike.Selected == null) continue;
             if (!enabled && b.Button is Target.Shuffle or Target.Repeat) continue;
             bool over = b.Button == hover;
             float press = pressScale[(int)b.Button];
             string glyph = b.Button switch
             {
                 Target.Share => "\uE72D", Target.Shuffle => "\uE8B1", Target.Previous => "\uE892",
-                Target.Like => "\uEB51",
+                Target.Like or Target.Dislike => "",
                 Target.Play => Playing ? "\uE769" : OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "\uF5B0" : "\uE768",
                 Target.Next => "\uE893", _ => Repeat == RepeatMode.Track ? "\uE8ED" : "\uE8EE"
             };
@@ -261,15 +336,7 @@ internal sealed partial class NativeLyricsFlyout
                     : SKColors.White.WithAlpha(pressed == b.Button ? (byte)38 : (byte)20);
                 canvas.DrawRoundRect(SKRect.Create(-16, -16, 32, 32), 6, 6, ink);
             }
-            if (b.Button == Target.Like)
-            {
-                float fill = Smooth(likeFill);
-                canvas.Scale(1 + .09f * MathF.Sin(fill * MathF.PI));
-                // Keep a solid outline during the transition to the filled glyph.
-                if (fill < 1) Label(canvas, glyph, icons, 16, 0, 0,
-                    over ? accent : Mix(foreground, accent, fill), true, over);
-                if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill), true, true);
-            }
+            if (IsRating(b.Button)) DrawRating(canvas, b.Button == Target.Dislike, over);
             else Label(canvas, glyph, icons, b.Button == Target.Play ? 13 : 16,
                 b.Button == Target.Play && !Playing ? 1 : 0, 0, Alpha(color, alpha), true, illuminated);
             if (active)
@@ -327,7 +394,7 @@ internal sealed partial class NativeLyricsFlyout
     void UpdateTip()
     {
         if ((hover != Target.Source && hover is < Target.Share or > Target.Like or Target.Progress) ||
-            (hover == Target.Like && !Enabled(Target.Like)) ||
+            (IsRating(hover) && !Enabled(hover)) ||
             pressed != Target.None || now - hoverSince < .55)
         {
             tip?.Hide();
@@ -340,7 +407,10 @@ internal sealed partial class NativeLyricsFlyout
             Target.Source => "choosePlayer",
             Target.Share => "share", Target.Shuffle => "shuffle", Target.Previous => "previous",
             Target.Play => Playing ? "pause" : "play", Target.Next => "next",
-            Target.Like => likeTarget?.Liked == true ? "unlike" : "like",
+            Target.Like when NeedsRestore => "restoreLike",
+            Target.Dislike when NeedsRestore => "restoreDislike",
+            Target.Like => like.Selected == true ? "unlike" : "like",
+            Target.Dislike => dislike.Selected == true ? "undislike" : "dislike",
             _ => Repeat switch { RepeatMode.List => "repeatAll", RepeatMode.Track => "repeatOne", _ => "repeatOff" }
         };
         var (x, y) = FramePosition;

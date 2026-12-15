@@ -121,7 +121,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         artistLabel.Clear();
         chevron = default;
         sourceCaption = default;
-        ResetLike();
+        ResetRatings();
         ClearPlayers();
         track = null;
         coverProgress = expansion = boxHeight = contentHeight = thumb = knob = lyricAlpha = 0;
@@ -149,6 +149,9 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         titleFace.Dispose();
         icons.Dispose();
         arrowPath?.Dispose();
+        dislikeGap?.Dispose();
+        heartHalf?.Dispose();
+        slashInk.Dispose();
         ink.Dispose();
         smoothInk.Dispose();
         outline.Dispose();
@@ -192,7 +195,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         glowLevel = pulse.Glow;
         glowSeconds = NativeWidget.GlowSeconds;
         UpdateTrack(opening);
-        UpdateLike(dt);
+        UpdateRatings(dt);
         bool labelsMoving = titleLabel.Advance(now) | artistLabel.Advance(now);
         bool arrowMoving = chevron.Advance(choosing, now);
         if (choosing && !loadingPlayers && now >= refreshPlayersAt) RefreshPlayers();
@@ -211,7 +214,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
         // cadence during a transition, scrub, hover or scroll return.
-        bool moving = opening || labelsMoving || arrowMoving || pickerMoving ||
+        bool moving = opening || labelsMoving || arrowMoving || pickerMoving || now - breakAt < HeartBreak.Duration ||
             host.Snapshot?.Playing == true || level > .001f ||
             pressed != Target.None || now < inputUntil || now < toastUntil + .1 ||
             covers.Moving || now < lineChanged + 1.3 ||

@@ -77,10 +77,15 @@ internal sealed partial class LyricGlow : IDisposable
     internal static float Trail(float fontPixels) => 4 * fontPixels;
     internal static double FadeIn(double age) => Math.Sin(Math.Clamp((age - .42) * 2, 0, 1) * Math.PI / 2);
 
+    // The title is fully lit. Sweep just the haze, easing into both turns
+    // just inside the first and last glyphs so neither end goes dark.
+    internal static float CaptionFocus(double age) =>
+        (float)(.5 - .45 * Math.Cos(Math.Max(0, age - .42) * Math.PI / 3.2));
+
     internal unsafe void Draw(SKCanvas canvas, float x, float centerY, float scale,
         int inset, float textWidth, SungGlow palette, double fill, double time, double level, double opacity,
         float fresh = 0, float trail = 0, float lineWidth = 0, float partStart = 0,
-        float fadeStart = 0, float fadeWidth = 0)
+        float fadeStart = 0, float fadeWidth = 0, float captionFocus = -1)
     {
         if (first > last || textWidth <= 0 || fill <= 0 || opacity <= 0) return;
         float left = x - inset - pad, top = centerY - height / 2f;
@@ -98,6 +103,15 @@ internal sealed partial class LyricGlow : IDisposable
         // WPF's brush places all eight moving stops within the sung span.
         // The last stop keeps its hue as the leading edge goes transparent.
         Span<Vector4> stops = stackalloc Vector4[SungGlow.Stops];
+        bool caption = captionFocus >= 0;
+        if (caption)
+        {
+            // Reverse the palette along with the focus. Use one symmetric
+            // lobe instead of the one-sided trail behind a karaoke fill.
+            time = (captionFocus * 1.4 - .14) * 3.2;
+            trail = Math.Clamp(trail, textWidth * .18f, textWidth * .5f);
+            fresh = 1;
+        }
         for (int k = 0; k < stops.Length; k++)
         {
             var c = palette.Tint((double)hueEdge * k / (stops.Length - 1), time, level, false);
@@ -129,7 +143,9 @@ internal sealed partial class LyricGlow : IDisposable
             {
                 // Continue the trail across a wrap, including the distance
                 // already sung on subsequent parts of this lyric.
-                float focus = fresh * (1 - Feather(past + (edge - u) * textWidth, trail));
+                float distance = caption ? Math.Abs(u - captionFocus) * textWidth :
+                    past + (edge - u) * textWidth;
+                float focus = fresh * (1 - Feather(distance, trail));
                 float high = Math.Max(rgb.X, Math.Max(rgb.Y, rgb.Z));
                 rgb = Vector3.Max(Vector3.Zero, rgb + (rgb - new Vector3(high)) * (.65f * focus));
                 a = Math.Min(255, a * (1 + 1.55f * focus));

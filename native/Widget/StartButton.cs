@@ -35,6 +35,12 @@ internal sealed partial class StartButton : IDisposable
     long burstStart;
     SKColor accent;
     GlyphGlow glow;
+    WidgetHighlight highlight;
+    bool wideMask;
+    long wideUntil;
+    long plateUntil;
+    bool maskPlate;
+    bool over;
     double press, fade;
     int lastLevel = -1, edgeGap;
 
@@ -72,7 +78,7 @@ internal sealed partial class StartButton : IDisposable
         dirty = true;
     }
 
-    internal bool Animating => visible && (fade < 1 || pressedWindow != 0 || press > 0);
+    internal bool Animating => visible && (fade < 1 || pressedWindow != 0 || press > 0 || highlight.Moving);
     internal bool Attached => window != 0;
 
     internal void Hide()
@@ -81,6 +87,8 @@ internal sealed partial class StartButton : IDisposable
         if (covered) ShowWindow(cover, 0);
         if (visible && window != 0) ShowWindow(window, 0);
         covered = visible = false;
+        over = false;
+        highlight = default;
         CancelPress();
     }
 
@@ -153,11 +161,17 @@ internal sealed partial class StartButton : IDisposable
         if (visible && window != 0 && !Native.IsTopChild(parent, window)) bar.StackChild(window);
     }
 
-    internal void Animate(double level, bool glowEnabled, double attack, double glowLevel, double seconds)
+    internal void Animate(double motionTime, double level, bool glowEnabled, double attack, double glowLevel, double seconds, bool stripMoving)
     {
         if (!visible || window == 0 || surface == null) return;
         Stack();
         long now = Environment.TickCount64;
+        // The proxy announces motion before the first translated XAML frame.
+        // Hold the wider mask through the final composited frames as well.
+        if (stripMoving) wideUntil = now + 120;
+        bool wide = now < wideUntil;
+        dirty |= wideMask != wide;
+        wideMask = wide;
         // Some borderless apps move without a system move/size notification.
         if (transparent && !tintTimer.IsActive && now >= checkForegroundAt)
         {
@@ -167,6 +181,15 @@ internal sealed partial class StartButton : IDisposable
         if (now >= sampleAt && !tintTimer.IsActive) RefreshBackground();
         startOpen = Native.IsStartMenuForeground();
         var dot = pressedWindow != 0;
+        bool hot = over && GetCursorPos(out var p) && bounds.Contains(p.X, p.Y);
+        bool active = hot || startOpen;
+        dirty |= highlight.Update(motionTime, active, hot && (dot || GetKeyState(2) < 0), light);
+        // Cover the native selection through Explorer's exit transition,
+        // including the frame between releasing the mouse and Start opening.
+        if (active || dot) plateUntil = now + 180;
+        bool plate = highlight.Visible || now < plateUntil;
+        dirty |= plate != maskPlate;
+        maskPlate = plate;
         double previous = press;
         press += ((dot ? 1 : 0) - press) * (dot ? 0.35 : 0.2);
         if (press < .002) press = 0;
@@ -267,20 +290,49 @@ internal sealed partial class StartButton : IDisposable
                 (int)Math.Round(4 * bar.Dpi / 96d), !visible, edgeGap);
             sampleAt = Environment.TickCount64 + (transparent ? 1000 : 3000);
         }
-        target.Background(light, edgeGap);
+        fade += (1 - fade) * .06;
+        if (fade > .998) fade = 1;
+        // The popup and the fallback child both mask the Explorer logo.
+        // Apply the highlight only once to avoid doubling its opacity at
+        // feathered edges. Reuse this frame's glow for the second pass.
+        DrawFace(target, level, !covered, false);
+        var origin = new POINT(bounds.Left, bounds.Top);
+        MapWindowPoints(0, parent, ref origin, 1);
+        target.Present(window, origin.X, origin.Y, bounds.Width);
+        if (covered)
+        {
+            if (highlight.Visible) DrawFace(target, level, true, true);
+            try { target.Present(cover, bounds.Left, bounds.Top, bounds.Width); }
+            catch (Win32Exception error)
+            {
+                Diag.Write("Start cover: " + error.Message);
+                DestroyWindow(cover);
+                cover = 0;
+                covered = false;
+                dirty = true;
+                return;
+            }
+        }
+        dirty = false;
+    }
+
+    void DrawFace(WidgetSurface target, double level, bool top, bool reuseGlow)
+    {
+        target.Background(light, edgeGap, wideMask, maskPlate);
+        if (top) target.Highlight(highlight, (bounds.Width + edgeGap) / 2f, bounds.Width - edgeGap,
+            bar.Dpi / 96f, light, target.Margin);
         var canvas = target.Canvas;
         canvas.Save();
         // Keep Explorer's colour sampling bands free of even the widest blur.
         canvas.ClipRect(new SKRect(edgeGap, target.Margin, target.Width, target.Height - target.Margin));
         canvas.Translate((bounds.Width + edgeGap) / 2f, bounds.Height / 2f);
         canvas.Scale((float)(bar.Dpi / 96d * (1 + .12 * level) * (1 - .55 * press)));
-        fade += (1 - fade) * .06;
-        if (fade > .998) fade = 1;
         ink.Style = SKPaintStyle.Stroke;
         if (glow.Opacity > 0)
         {
             double halo = fade * GlyphGlow.HaloOpacity(level, .45, press);
-            wash.DrawSmooth(canvas, ref glowTile, halo, glow, accent);
+            if (reuseGlow && glowTile != null) wash.DrawCached(canvas, glowTile);
+            else wash.DrawSmooth(canvas, ref glowTile, halo, glow, accent);
         }
         ink.Color = accent.WithAlpha((byte)Math.Round(fade * GlyphGlow.InkOpacity * 255));
         outline.Draw(canvas,ink,8,wash.Glyph);
@@ -291,21 +343,6 @@ internal sealed partial class StartButton : IDisposable
             canvas.DrawPath(wash.Glyph, ink);
         }
         canvas.Restore();
-        var origin = new POINT(bounds.Left, bounds.Top);
-        MapWindowPoints(0, parent, ref origin, 1);
-        target.Present(window, origin.X, origin.Y, bounds.Width);
-        if (covered)
-        {
-            try { target.Present(cover, bounds.Left, bounds.Top, bounds.Width); }
-            catch (Win32Exception error)
-            {
-                Diag.Write("Start cover: " + error.Message);
-                DestroyWindow(cover);
-                cover = 0;
-                covered = false;
-            }
-        }
-        dirty = false;
     }
 
     void CancelPress()
@@ -324,6 +361,19 @@ internal sealed partial class StartButton : IDisposable
                 switch (msg)
                 {
                     case 0x0021: return 3;
+                    case 0x0200:
+                        if (!self.over)
+                        {
+                            var tracking = new TRACKMOUSEEVENT
+                                { Size = (uint)Marshal.SizeOf<TRACKMOUSEEVENT>(), Flags = 2, Window = hwnd };
+                            self.over = TrackMouseEvent(ref tracking);
+                            self.wake();
+                        }
+                        return 0;
+                    case 0x02A3:
+                        self.over = false;
+                        self.wake();
+                        return 0;
                     case 0x0082:
                         if (hwnd == self.window) { Native.OwnChildren.Remove(hwnd); self.window = 0; }
                         else self.cover = 0;

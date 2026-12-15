@@ -30,6 +30,7 @@ internal sealed partial class NativeWidget : IDisposable
     SKColor _sung, _dim;
     readonly MusicPulse music = new();
     double _press, _fade, _textAlpha = 1;
+    WidgetHighlight _highlight;
     readonly record struct PausedFrame(int X, int Y, int Width, int Height,
         double Hue, double Level, double Envelope, double Fade, double Press, double Text,
         TrackInfo? Track, List<LyricLine>? Lines, TimeSpan Position);
@@ -40,7 +41,7 @@ internal sealed partial class NativeWidget : IDisposable
     internal (int X, int Y) Center => (_bounds.Left + (int)Math.Round(_ringX,MidpointRounding.AwayFromZero),
         _bounds.Top + (int)Math.Round(_centerY));
     internal bool Animating => _tracking && _bar != null &&
-        (_strip.Active || _startStrip.Active || _start?.Animating == true || _dragging ||
+        (_strip.Active || _startStrip.Active || _start?.Animating == true || _dragging || _highlight.Moving ||
          _fade < 1 || _press != (_ringPressed || _host.FlyoutOpen ? 1 : 0) ||
          _textAlpha != (_host.FlyoutOpen ? 0 : 1) || _lyrics.Animating);
 
@@ -159,6 +160,7 @@ internal sealed partial class NativeWidget : IDisposable
     {
         if (!_visible) return;
         _visible = false;
+        _highlight = default;
         CancelPress();
         HideTip();
         _over = false;
@@ -292,15 +294,20 @@ internal sealed partial class NativeWidget : IDisposable
         double level = playing && _settings.Visualizer ? Math.Clamp(_host.Level, 0, 1) : 0;
         FlyoutPulse = music.Advance(level, _settings.Visualizer);
         var (noteLevel, attack, glow) = FlyoutPulse;
-        double seconds = GlowSeconds;
+        double motionTime = MotionTime;
+        double seconds = motionTime / 1000;
         // A paused track needs only the slow palette drift. Keep the
         // shell, input and any lyric transitions at the live frame rate.
         double hueTime = playing ? seconds : Math.Floor(seconds * 30) / 30;
         bool react = _settings.Visualizer && _settings.StartButtonReactsToSound;
-        _start?.Animate(react ? noteLevel : 0, _settings.Glow, react ? attack : 0,
-            react ? glow : .15, react && playing ? seconds : 0);
+        _start?.Animate(motionTime, react ? noteLevel : 0, _settings.Glow, react ? attack : 0,
+            react ? glow : .15, react && playing ? seconds : 0, _startStrip.Active);
         if (!_ready && now < _revealAt || _bounds.Width <= 0 || _bounds.Height <= 0) return;
         bool dot = _ringPressed || _host.FlyoutOpen;
+        bool over = _over && GetCursorPos(out var cursor) && ContainsRing(cursor.X, cursor.Y);
+        bool active = over || (_host.FlyoutOpen && !MenuWindow.IsPresented);
+        bool down = over && (_ringPressed || GetKeyState(2) < 0);
+        if (_highlight.Update(motionTime, active, down, _host.Light)) _lastPausedFrame = null;
         _press = Follow(_press, dot ? 1 : 0, dot ? .35 : .2);
         _fade = Follow(_fade, 1, .06);
         _textAlpha = Follow(_textAlpha, _host.FlyoutOpen ? 0 : 1, .18);
@@ -324,6 +331,7 @@ internal sealed partial class NativeWidget : IDisposable
         }
         var canvas = _surface.Canvas;
         canvas.Clear(SKColors.Transparent);
+        _surface.Highlight(_highlight, _ringX, _column, _scale, _host.Light);
         _lyrics.Render(canvas, _textX, _textWidth, _centerY, _scale, seconds,
             glow, _textAlpha, _sung, _dim);
         // WPF rounded the 15 DIP square and its top-left independently.
