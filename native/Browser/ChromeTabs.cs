@@ -60,14 +60,9 @@ internal sealed partial class ChromeTabs : IBrowserTabs, IDisposable
             Tab = id, Site = site, YouTubeId = hasId ? yt : null,
             Video = Flag("video") && site != "YouTube Music"
         };
-        var key = Text("likeKey",100);
-        BrowserLike? like = key.Length > 0 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') &&
-            e.TryGetProperty("liked", out var liked) && liked.ValueKind is JsonValueKind.True or JsonValueKind.False
-            ? new(id, key, liked.GetBoolean()) : null;
         return new MediaSnapshot(song,TimeSpan.FromSeconds(Math.Clamp(Number("position"),0,seconds)),
             Flag("playing"),Math.Clamp(Number("rate",1),.01,16),seconds > 0)
         {
-            Like = like,
             Controls = new(Flag("canPlay"),Flag("canPrevious"),Flag("canNext"),seconds > 0 && Flag("canSeek"),
                 false,false,null,null)
         };
@@ -121,15 +116,13 @@ internal sealed partial class ChromeTabs : IBrowserTabs, IDisposable
             if (key.Tab == id) task.TrySetResult(false);
     }
 
-    public async Task<bool> SendAsync(BrowserTabId tab, string action, double position, string? likeKey = null)
+    public async Task<bool> SendAsync(BrowserTabId tab, string action, double position)
     {
         int n = Interlocked.Increment(ref request);
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (gate)
         {
-            if (!tabs.TryGetValue(tab, out var current)) return false;
-            if (action is "like" or "unlike" &&
-                (likeKey == null || current.Snapshot.Like != new BrowserLike(tab, likeKey, action == "unlike"))) return false;
+            if (!tabs.ContainsKey(tab)) return false;
             pending[(tab,n)] = done;
         }
         try
@@ -141,7 +134,6 @@ internal sealed partial class ChromeTabs : IBrowserTabs, IDisposable
                 json.WriteString("type","command");
                 json.WriteString("id",tab.Document);
                 json.WriteString("action",action);
-                if (likeKey != null) json.WriteString("likeKey",likeKey);
                 json.WriteNumber("position",position);
                 json.WriteNumber("request",n);
                 json.WriteEndObject();

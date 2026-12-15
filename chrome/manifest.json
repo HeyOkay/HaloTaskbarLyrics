@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HaloTaskbarLyrics",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "minimum_chrome_version": "111",
   "description": "Choose and control individual media tabs in HaloTaskbarLyrics for Windows.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4rHiHoldg0WPznX9d8Hz1scsk/7PxRDnfYTHWUaFJB0tpul2+kgU1icbnv5AsHmbn6JMFrF/TY5516T1Llza4wMhfWYg2Tcr3qQIzkN/5jo1gF7sYWEJlh19vcaFD/rhUIBhTx+G/WovCfSPP0oabb7hWHFKCgIUiYm09pMldh2eReZ+PiNs2Z1IALq1tt2ZOavgACM59Fhj1KkocLOKzd67fI/GkLzYEwu9gjhQRfCc6uLph/1ALKTrRgI0FtNd/9mwfuiwyI1M4v8qM10OonR2rVaut6i2w5SmeKyW5UKREWJknav3qRObEdCJEkMak1njMuKIoswvfl6hyfL7nQIDAQAB",
@@ -53,7 +53,6 @@
       "run_at": "document_start",
       "world": "ISOLATED",
       "js": [
-        "likes.js",
         "content.js"
       ]
     }

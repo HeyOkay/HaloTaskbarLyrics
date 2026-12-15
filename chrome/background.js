@@ -2,8 +2,6 @@
 const host = 'com.heyokay.halotaskbarlyrics';
 const defaults = chrome.runtime.getManifest().host_permissions;
 const sources = new Map();
-const scripts = [['MAIN',['page.js']],['ISOLATED',['likes.js','content.js']]];
-const validKey = key => typeof key === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(key);
 let native = null, retry = 1000, timer = null, connected = false;
 
 function send(message) {
@@ -29,18 +27,10 @@ function openHost() {
     if (native !== port) return;
     if (msg.type === 'ready') { connected = true; retry = 1000; return; }
     if (msg.type !== 'command' || !Number.isSafeInteger(msg.request) ||
-        !['play','pause','next','previous','seek','like','unlike'].includes(msg.action)) return;
+        !['play','pause','next','previous','seek'].includes(msg.action)) return;
     const source = sources.get(msg.id);
     if (!source) return;
-    const command = {type:'command', request:msg.request, action:msg.action, position:msg.position};
-    if (msg.action === 'like' || msg.action === 'unlike') {
-      if (!validKey(msg.likeKey) || msg.likeKey !== source.state.likeKey) {
-        send({type:'result',id:source.id,request:msg.request,ok:false});
-        return;
-      }
-      command.likeKey = msg.likeKey;
-    }
-    source.port.postMessage(command);
+    source.port.postMessage({type:'command', request:msg.request, action:msg.action, position:msg.position});
   });
   for (const source of sources.values()) publish(source);
 }
@@ -116,10 +106,6 @@ chrome.runtime.onConnect.addListener(port => {
       rate:Number.isFinite(m.rate) ? m.rate : 1,
       canPlay:!!m.canPlay, canSeek:!!m.canSeek, canNext:!!m.canNext, canPrevious:!!m.canPrevious
     };
-    if (typeof m.liked === 'boolean' && validKey(m.likeKey)) {
-      source.state.liked = m.liked;
-      source.state.likeKey = m.likeKey;
-    }
     if (!sources.has(source.id)) {
       sources.set(source.id,source);
       // Replaced documents can keep their old port until a navigation commits.
@@ -136,13 +122,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (!change.url?.startsWith('https://')) return;
   for (const source of sources.values()) {
     if (source.tab === tabId && new URL(change.url).hostname === source.site) {
-      const previous = source.youtube;
       identify(source,change.url);
-      if (previous !== source.youtube) {
-        delete source.state.likeKey;
-        delete source.state.liked;
-        source.port.postMessage({type:'refresh'});
-      }
       publish(source);
     }
   }
@@ -151,19 +131,19 @@ chrome.tabs.onRemoved.addListener(retireTab);
 chrome.tabs.onReplaced.addListener((added, removed) => retireTab(removed));
 
 async function inject(tabId) {
-  for (const [world,files] of scripts) {
-    await chrome.scripting.executeScript({target:{tabId},world,files});
+  for (const [world,file] of [['MAIN','page.js'],['ISOLATED','content.js']]) {
+    await chrome.scripting.executeScript({target:{tabId},world,files:[file]});
   }
 }
 
 async function registerSites() {
   const {origins} = await chrome.permissions.getAll();
   const matches = origins.filter(o => !defaults.includes(o) && /^https:\/\/[a-z0-9.-]+\/\*$/.test(o));
-  const registered = await chrome.scripting.getRegisteredContentScripts();
-  for (const [world,files] of scripts) {
+  const scripts = await chrome.scripting.getRegisteredContentScripts();
+  for (const [world,file] of [['MAIN','page.js'],['ISOLATED','content.js']]) {
     const id = 'optional-' + world.toLowerCase();
-    const found = registered.some(s => s.id === id);
-    const entry = {id, world, js:files, matches, runAt:'document_start'};
+    const found = scripts.some(s => s.id === id);
+    const entry = {id, world, js:[file], matches, runAt:'document_start'};
     if (!matches.length) {
       if (found) await chrome.scripting.unregisterContentScripts({ids:[id]});
     } else if (found) await chrome.scripting.updateContentScripts([entry]);
@@ -182,8 +162,7 @@ chrome.permissions.onRemoved.addListener(registerSites);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.url !== chrome.runtime.getURL('popup.html')) return;
   if (msg.type === 'status') {
-    const current = [...sources.values()].find(s => s.tab === msg.tab);
-    reply({connected, count:sources.size, like: current ? !!current.state.likeKey : null});
+    reply({connected, count:sources.size});
   } else if (msg.type === 'enable') {
     registerSites().then(() => inject(msg.tab)).then(() => reply(true), () => reply(false));
     return true;

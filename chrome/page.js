@@ -21,7 +21,6 @@
   const events = ["play", "playing", "pause", "ended", "emptied", "loadstart", "error", "loadedmetadata",
     "durationchange", "seeked", "ratechange", "volumechange"];
   let serial = 0, pending, heartbeat, sent, positionState, playingSession;
-  let generation = 0, lastMedia, lastSrc;
   const number = n => Number.isFinite(n) && n > 0 ? n : 0;
   const clean = s => typeof s === "string" ? s.trim().slice(0, 512) : "";
 
@@ -137,16 +136,8 @@
     const duration = number(media ? media.duration : positionState?.duration);
     const elapsed = playing && positionState ? (performance.now() - positionState.at) * .001 * rate : 0;
     const position = number(media ? media.currentTime : (positionState?.position || 0) + elapsed);
-    // Never pass a media URL across the bridge. Distinguish two consecutive
-    // recordings with identical metadata by a document-local counter.
-    const src = media?.currentSrc || media?.src || "";
-    if (media !== (lastMedia?.deref() ?? null) || src !== lastSrc) {
-      lastMedia = media ? new WeakRef(media) : undefined;
-      lastSrc = src;
-      generation++;
-    }
     return {
-      type: "state", title, artist: clean(meta?.artist), album: clean(meta?.album), playing, generation,
+      type: "state", title, artist: clean(meta?.artist), album: clean(meta?.album), playing,
       position: duration ? Math.min(duration, position) : position, duration, rate,
       video: media ? media instanceof HTMLVideoElement : youtube,
       canPlay: !!media || actions.has(playing ? "pause" : "play"),

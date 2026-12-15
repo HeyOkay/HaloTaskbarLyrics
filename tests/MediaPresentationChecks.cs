@@ -311,22 +311,21 @@ internal static class MediaPresentationChecks
         var tab2 = vk with { Track = vk.Track with { Tab = second, Site = "YouTube" }, Playing = false };
         var windows = vk with { Track = vk.Track with { Tab = null, Site = null } };
         var smtcVk = MediaWatcher.WithTabDetails(windows,[vk]);
-        Check(vk.Like == null, "Old extension does not expose a heart");
-        MediaSnapshot LikedTab(string fields)
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(
-                "{\"site\":\"vk.com\",\"title\":\"Same song\",\"artist\":\"Artist\"," + fields + "}");
-            return ChromeTabs.Parse(doc.RootElement,id)!;
-        }
-        var off = LikedTab("\"liked\":false,\"likeKey\":\"track_1-a\"");
-        var on = LikedTab("\"liked\":true,\"likeKey\":\"track_1-a\"");
-        Check(off.Like == new BrowserLike(id, "track_1-a", false) && on.Like == new BrowserLike(id, "track_1-a", true) &&
-            off.Track == on.Track, "Like state is separate from the cover and lyrics identity");
-        Check(LikedTab("\"liked\":true").Like == null && LikedTab("\"likeKey\":\"bad key\",\"liked\":false").Like == null &&
-            LikedTab("\"likeKey\":\"abc\",\"liked\":\"true\"").Like == null, "Reject missing or invalid like state");
-        Check(MediaWatcher.WithTabDetails(windows,[off]).Like == off.Like &&
-            MediaWatcher.WithTabDetails(windows,[on,tab2]).Like == null, "Only a unique matched tab can provide a like");
-        Console.WriteLine("OK like state, old Chrome extensions and ambiguous matches");
+        var desktop = windows.Track with { Source = "ru.yandex.desktop.music" };
+        Check(YandexLike.Supports(desktop) && !YandexLike.Supports(vk.Track) &&
+            !YandexLike.Supports(tab2.Track) && !YandexLike.Supports(smtcVk.Track) &&
+            !YandexLike.Supports(windows.Track with { Site = "Yandex Music" }) &&
+            !YandexLike.Supports(desktop with { Tab = id }) &&
+            !YandexLike.Supports(desktop with { MatchedTab = id }),
+            "Only the desktop Yandex Music player supports likes");
+        Check(YandexLike.Matches("Song", "Artist", ["Song", "Artist"], null) &&
+            YandexLike.Matches("Song", "Artist", ["Song", "Song"], ["Artist"]) &&
+            YandexLike.Matches("Song", "Artist, Guest", ["Song"], ["Artist", "Guest"]) &&
+            !YandexLike.Matches("Song", "Artist", ["Song"], ["Someone else"]) &&
+            !YandexLike.Matches("Song", "Artist", ["Other"], ["Artist", "Song"]) &&
+            !YandexLike.Matches("Song", "Artist", ["Song", "Artist"], []),
+            "My Vibe title must be in the player and artists in the adjacent links");
+        Console.WriteLine("OK desktop-only heart, player bar and My Vibe identity checks");
         Check(smtcVk.Track is { Site: "VK Music", Tab: null } && smtcVk.Track.Identity == id &&
             MediaWatcher.WithTabDetails(windows,[vk,tab2]).Track.Site == null &&
             MediaWatcher.WithTabDetails(windows with { Track = windows.Track with { Source = "YandexMusic" } },[vk]).Track.Site == null,
@@ -357,7 +356,6 @@ internal static class MediaPresentationChecks
         CheckTrackLabel();
         CheckDissolve();
         CheckPlayers();
-        Task.Run(ChromePipe.CheckLikesAsync).GetAwaiter().GetResult();
         CheckYouTube();
         foreach (var (url, name) in new[] {
             ("https://music.yandex.ru/album/1", "Yandex Music"), ("vk.com/audio", "VK Music"),

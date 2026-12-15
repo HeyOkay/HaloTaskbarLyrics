@@ -8,17 +8,12 @@
   const output = "HaloTaskbarLyrics:media:v2";
   const outstanding = new Map();
   let port, reconnect, active = !document.prerendering, state, delay = 500, flush, lastSent = -Infinity;
-  let identity, likeKey, generation, watched, observer, waiting, recheck;
 
   function notify(message) {
     window.dispatchEvent(new CustomEvent(input, { detail: JSON.stringify(message) }));
   }
 
   function disconnect() {
-    observer?.disconnect();
-    clearTimeout(waiting?.timer);
-    clearTimeout(recheck);
-    watched = waiting = identity = likeKey = undefined;
     clearTimeout(reconnect);
     clearTimeout(flush);
     for (const timer of outstanding.values()) clearTimeout(timer);
@@ -49,72 +44,6 @@
     post({ type: "result", request, ok: ok === true });
   }
 
-  function finishLike(ok) {
-    if (!waiting) return;
-    clearTimeout(waiting.timer);
-    post({ type: "result", request: waiting.request, ok });
-    waiting = undefined;
-  }
-
-  function checkLike() {
-    if (!state || !globalThis.haloTrackLike) return;
-    const control = haloTrackLike(state);
-    const video = /(^|\.)youtube\.com$/.test(location.hostname) ? new URL(location.href).searchParams.get("v") : "";
-    const track = JSON.stringify([state.title, state.artist, state.album, generation, video]);
-    if (track !== identity) {
-      identity = track;
-      likeKey = crypto.randomUUID();
-    }
-    if (control?.button !== watched) {
-      observer?.disconnect();
-      watched = control?.button;
-      if (watched) {
-        observer ??= new MutationObserver(() => {
-          clearTimeout(recheck);
-          recheck = setTimeout(() => notify({ type: "query" }), 50);
-        });
-        observer.observe(watched.closest("ytmusic-like-button-renderer") || watched.parentElement || watched, {
-          attributes:true, subtree:true, childList:true,
-          attributeFilter:["aria-pressed","aria-checked","aria-label","title","like-status","class","href"]
-        });
-      }
-    }
-    if (control) {
-      state.liked = control.liked;
-      state.likeKey = likeKey;
-    } else {
-      delete state.liked;
-      delete state.likeKey;
-    }
-    return control;
-  }
-
-  // Only a command received from our worker may modify a favourite. Ask the
-  // current player again and require an exact match to the displayed track.
-  function changeLike(message) {
-    const { request, action } = message;
-    const desired = action === "like";
-    const current = port;
-    notify({ type: "query" });
-    const control = checkLike();
-    if (current !== port || !active) return;
-    if (waiting || !control || message.likeKey !== likeKey) {
-      post({ type: "result", request, ok:false });
-      return;
-    }
-    if (control.liked === desired) {
-      post({ type: "result", request, ok:true });
-      return;
-    }
-    waiting = { request, desired, key:likeKey, timer:setTimeout(() => finishLike(false), 2400) };
-    try {
-      control.button.click();
-      // Replacement buttons can lose the observer along with the old node.
-      notify({ type: "query" });
-      setTimeout(() => { if (waiting?.request === request) notify({ type: "query" }); }, 700);
-    } catch { finishLike(false); }
-  }
-
   function connect() {
     if (!active || !state || port || !chrome.runtime?.id) return;
     clearTimeout(reconnect);
@@ -126,13 +55,10 @@
         lost(current);
       });
       current.onMessage.addListener(message => {
-        if (port !== current) return;
-        if (message?.type === "refresh") { notify({ type: "query" }); return; }
-        if (message?.type !== "command") return;
+        if (port !== current || message?.type !== "command") return;
         const { request, action, position } = message;
-        if (!Number.isSafeInteger(request) || outstanding.has(request) || waiting?.request === request) return;
-        if (action === "like" || action === "unlike") { changeLike(message); return; }
-        if (!["play", "pause", "previous", "next", "seek"].includes(action)) return;
+        if (!Number.isSafeInteger(request) || outstanding.has(request) ||
+            !["play", "pause", "previous", "next", "seek"].includes(action)) return;
         outstanding.set(request, setTimeout(() => finish(request, false), 3000));
         notify({ type: "command", request, action, position });
       });
@@ -143,13 +69,8 @@
     flush = undefined;
     if (!state || !active) return;
     connect();
-    checkLike();
     lastSent = performance.now();
     post(state);
-    if (waiting) {
-      if (state.likeKey && state.likeKey !== waiting.key) finishLike(false);
-      else if (state.liked === waiting.desired) finishLike(true);
-    }
   }
 
   const clean = s => typeof s === "string" ? s.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 512) : "";
@@ -169,7 +90,6 @@
       return;
     }
     if (data?.type !== "state" || !clean(data.title)) return;
-    generation = Number.isSafeInteger(data.generation) ? data.generation : 0;
     state = {
       type: "state", title: clean(data.title), artist: clean(data.artist), album: clean(data.album),
       playing: data.playing === true, video: data.video === true,

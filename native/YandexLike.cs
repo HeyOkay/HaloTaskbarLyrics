@@ -9,6 +9,9 @@ internal static class YandexLike
 {
     static readonly SemaphoreSlim gate = new(1, 1);
 
+    internal static bool Supports(TrackInfo track) => track.Identity == null &&
+        string.Equals(track.Source, "ru.yandex.desktop.music", StringComparison.OrdinalIgnoreCase);
+
     internal static Task<bool?> ReadAsync(string title, string artist) =>
         Task.Run(() => Access(title, artist, null));
 
@@ -78,11 +81,14 @@ internal static class YandexLike
     const int Document = 15, Pane = 16, Group = 20, Link = 30, Button = 43, Text = 41;
     const int Name = 10, Role = 13, State = 14, Action = 20;
 
-    // Search only containers, from the end of the document (the player
-    // bar). Never choose a like in an album list or another track's menu.
+    static bool IsPlayerPane(string name) => name is "Player" or "Плеер";
+    static bool IsVibePane(string name) => name is "My Vibe" or "Моя волна" or "Моя Волна";
+
+    // The usual player is a bottom bar. On the home page the artist
+    // link and the player are siblings inside the My Vibe pane.
     static nint FindPlayer(nint node, int depth, ref int budget)
     {
-        if (depth >= 12) return 0;
+        if (depth >= 15) return 0;
         int count = Count(node);
         for (int i = Math.Min(40, count); i > 0 && --budget >= 0; i--)
         {
@@ -92,10 +98,14 @@ internal static class YandexLike
             {
                 int role = Number(child, Role);
                 if (role is not (Group or Pane or Document)) continue;
-                if (role == Pane && Label(child) is "Player" or "Плеер")
+                if (role == Pane)
                 {
-                    Marshal.AddRef(child);
-                    return child;
+                    var name = Label(child);
+                    if (IsPlayerPane(name) || IsVibePane(name))
+                    {
+                        Marshal.AddRef(child);
+                        return child;
+                    }
                 }
                 nint match = FindPlayer(child, depth + 1, ref budget);
                 if (match != 0) return match;
@@ -108,16 +118,29 @@ internal static class YandexLike
     static string Clean(string text) => string.Join(' ', text.Replace('—', '-').Replace('–', '-')
         .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
+    internal static bool Matches(string title, string artist, List<string> playerText, List<string>? vibeArtists)
+    {
+        var track = Clean(title);
+        var performer = Clean(artist);
+        if (track.Length == 0 || performer.Length == 0 ||
+            !playerText.Contains(track, StringComparer.OrdinalIgnoreCase)) return false;
+        if (vibeArtists == null) return playerText.Contains(performer, StringComparer.OrdinalIgnoreCase);
+        return string.Equals(string.Join(", ", vibeArtists), performer, StringComparison.OrdinalIgnoreCase);
+    }
+
     static bool? Inspect(nint pane, string title, string artist, bool? desired)
     {
         int budget = 80;
         var labels = new List<string>();
+        bool vibe = IsVibePane(Label(pane));
+        List<string>? artistLinks = vibe ? [] : null;
+        bool foundPlayer = !vibe;
         nint like = 0;
         bool previous = false, next = false;
-        bool Scan(nint node, int level)
+        bool Scan(nint node, int level, bool inPlayer, bool inLink = false)
         {
             int count = Count(node);
-            if (count < 0 || count > 24 || level > 8) return false;
+            if (count < 0 || count > 24 || level > 10) return false;
             for (int i = 1; i <= count; i++)
             {
                 if (--budget < 0) return false;
@@ -127,14 +150,24 @@ internal static class YandexLike
                 {
                     switch (Number(child, Role))
                     {
+                        case Pane when !inPlayer && IsPlayerPane(Label(child)):
+                            if (foundPlayer) return false;
+                            foundPlayer = true;
+                            if (!Scan(child, level + 1, true)) return false;
+                            break;
                         case Group:
+                            if (!Scan(child, level + 1, inPlayer, inLink)) return false;
+                            break;
                         case Link:
-                            if (!Scan(child, level + 1)) return false;
+                            if (!Scan(child, level + 1, inPlayer, true)) return false;
                             break;
                         case Text:
-                            labels.Add(Clean(Label(child)));
+                            if (inPlayer) labels.Add(Clean(Label(child)));
+                            else if (inLink && artistLinks != null && Clean(Label(child)) is { Length: > 0 } artistName &&
+                                !artistLinks.Contains(artistName, StringComparer.OrdinalIgnoreCase))
+                                artistLinks.Add(artistName);
                             break;
-                        case Button:
+                        case Button when inPlayer:
                             switch (Label(child))
                             {
                                 case "Previous song" or "Предыдущий трек": previous = true; break;
@@ -154,11 +187,8 @@ internal static class YandexLike
         }
         try
         {
-            if (!Scan(pane, 0) || !previous || !next || like == 0) return null;
-            var track = Clean(title);
-            var performer = Clean(artist);
-            if (!labels.Contains(track, StringComparer.OrdinalIgnoreCase) ||
-                !labels.Contains(performer, StringComparer.OrdinalIgnoreCase)) return null;
+            if (!Scan(pane, 0, !vibe) || !foundPlayer || !previous || !next || like == 0) return null;
+            if (!Matches(title, artist, labels, artistLinks)) return null;
 
             int state = Number(like, State);
             if (state < 0 || (state & 0x8021) != 0) return null; // invisible, mixed, disabled

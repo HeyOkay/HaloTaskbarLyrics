@@ -92,7 +92,17 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
 
 Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
 
+### Likes in Yandex Music for Windows
+
+The heart appears only for the Yandex Music desktop app. The widget checks the
+track title and artist before using the player's accessible Like button. If the
+heart is missing, fully quit Yandex Music from the tray, restart it with
+`--force-renderer-accessibility`, open the player window and play a track.
+
 ## Separate Chrome tabs (optional)
+
+The extension controls playback without reading or changing likes on websites.
+After updating, reload the unpacked extension and refresh your media tabs.
 
 1. In PowerShell, from the extracted app folder, run `.\HaloTaskbarLyrics.exe --register-chrome`.
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select
@@ -105,23 +115,8 @@ and remain available on pause. Frozen and discarded tabs are hidden. Playback co
 depend on the site and Chrome's autoplay rules. Players in embedded frames are excluded.
 For another HTTPS site click the extension and grant access to that site. Incognito is disabled.
 
-With extension 0.1.4 or later, the heart on the right of the playback controls follows
-the current track on VK Music, YouTube, YouTube Music and the Yandex Music website.
-It appears only when the extension can identify the player's Like button and its state.
-Clicking the heart changes the like on the site using your signed-in account. In VK, the heart
-adds the track to My Music (+) or removes it from My Music (checkmark). If the
-button is missing, open the extension on that tab to check availability. After an
-update, reload the unpacked extension and refresh your media tabs.
-
-For the Windows Yandex Music app the widget reads the player’s accessible Like button
-when the card is open. If the heart is missing, fully quit Yandex Music from the tray,
-start it with `--force-renderer-accessibility`, open the player window and play a track.
-The widget checks the song title and artist before using the button. It does not edit
-Yandex Music shortcuts or read account credentials.
-
 The extension sends the hostname, YouTube video ID where applicable, track metadata, position
-and available controls, including like state and a temporary track key, to the local widget
-via [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
+and available controls to the local widget via [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
 It has no network service. The widget's regular lyrics and artwork lookups still apply to the
 displayed track. To remove the integration, remove the extension and run
 `.\HaloTaskbarLyrics.exe --unregister-chrome`. Register again if you move the app.

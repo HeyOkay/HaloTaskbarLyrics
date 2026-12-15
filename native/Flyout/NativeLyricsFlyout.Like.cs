@@ -2,7 +2,7 @@ namespace TaskbarLyrics;
 
 internal sealed partial class NativeLyricsFlyout
 {
-    readonly record struct LikeTarget(TrackInfo Song, int Selection, BrowserLike? Browser, bool Liked);
+    readonly record struct LikeTarget(TrackInfo Song, int Selection, bool Liked);
     LikeTarget? likeTarget, pressedLike, visibleLike;
     double likeLastSeen;
     TrackInfo? likeSong;
@@ -17,6 +17,8 @@ internal sealed partial class NativeLyricsFlyout
         ++likeGeneration;
         likeTarget = pressedLike = visibleLike = null;
         likeSong = null;
+        if (hover == Target.Like) hover = Target.None;
+        if (pressed == Target.Like) ReleasePress();
         likeBusy = readingLike = false;
         desktopLiked = null;
         readLikeAt = likeFill = 0;
@@ -24,20 +26,21 @@ internal sealed partial class NativeLyricsFlyout
 
     void UpdateLike(float dt)
     {
+        if (track == null || !YandexLike.Supports(track))
+        {
+            if (likeSong != null) ResetLike();
+            return;
+        }
         if (!ReferenceEquals(likeSong, track) || likeSelection != host.Media.SelectionVersion)
         {
             ResetLike();
             likeSong = track;
             likeSelection = host.Media.SelectionVersion;
         }
-        if (track == null) return;
-        var browser = host.Snapshot?.Like;
-        if (browser == null && track.Source.Equals("ru.yandex.desktop.music", StringComparison.OrdinalIgnoreCase)
-            && now >= readLikeAt && !readingLike && !likeBusy && !host.Media.WaitingForSource)
+        if (now >= readLikeAt && !readingLike && !likeBusy && !host.Media.WaitingForSource)
             ReadDesktopLike(track, likeGeneration);
 
-        LikeTarget? next = (browser?.Liked ?? desktopLiked) is bool liked
-            ? new(track, likeSelection, browser, liked) : null;
+        LikeTarget? next = desktopLiked is bool liked ? new(track, likeSelection, liked) : null;
         if (next != likeTarget)
         {
             likeTarget = next;
@@ -48,14 +51,11 @@ internal sealed partial class NativeLyricsFlyout
         // Retain only the image. Hit testing still requires a live target.
         if (next is { } live)
         {
-            if (visibleLike == null || visibleLike?.Browser?.Key != live.Browser?.Key)
-                likeFill = live.Liked ? 1 : 0;
+            if (visibleLike == null) likeFill = live.Liked ? 1 : 0;
             visibleLike = live;
             likeLastSeen = now;
         }
-        else if (visibleLike is { } last &&
-            ((!likeBusy && now - likeLastSeen > 2.5) ||
-             (last.Browser is { } prior && host.Snapshot?.Track.Identity is { } id && prior.Tab != id)))
+        else if (visibleLike != null && !likeBusy && now - likeLastSeen > 2.5)
         {
             visibleLike = null;
             if (hover == Target.Like) hover = Target.None;
@@ -80,7 +80,7 @@ internal sealed partial class NativeLyricsFlyout
         // Check the mouse-down identity again at release, even between frames.
         if (pressedLike is not { } target || target != likeTarget || likeBusy ||
             target.Selection != host.Media.SelectionVersion || !ReferenceEquals(target.Song, host.Track) ||
-            target.Browser != host.Snapshot?.Like || host.Media.WaitingForSource) return;
+            host.Media.WaitingForSource) return;
         pressedLike = null;
         likeBusy = true;
         int generation = ++likeGeneration;
@@ -88,18 +88,13 @@ internal sealed partial class NativeLyricsFlyout
         bool ok = false;
         try
         {
-            ok = target.Browser is { } tab
-                ? await host.Media.ToggleBrowserLikeAsync(tab)
-                : await YandexLike.SetAsync(target.Song.Title, target.Song.Artist, !target.Liked);
+            ok = await YandexLike.SetAsync(target.Song.Title, target.Song.Artist, !target.Liked);
         }
         catch (Exception ex) { Diag.Write("Player like: " + ex.GetType().Name); }
         if (disposed || generation != likeGeneration) return;
         likeBusy = false;
-        if (target.Browser == null)
-        {
-            if (ok) desktopLiked = !target.Liked;
-            readLikeAt = now + .35;
-        }
+        if (ok) desktopLiked = !target.Liked;
+        readLikeAt = now + .35;
         if (!ok && target == likeTarget && ReferenceEquals(target.Song, host.Track))
         {
             toast = L.S("likeFailed");

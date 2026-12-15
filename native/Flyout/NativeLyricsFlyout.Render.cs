@@ -340,7 +340,6 @@ internal sealed partial class NativeLyricsFlyout
             Target.Source => "choosePlayer",
             Target.Share => "share", Target.Shuffle => "shuffle", Target.Previous => "previous",
             Target.Play => Playing ? "pause" : "play", Target.Next => "next",
-            Target.Like when track?.Site == "VK Music" => likeTarget?.Liked == true ? "vkRemove" : "vkAdd",
             Target.Like => likeTarget?.Liked == true ? "unlike" : "like",
             _ => Repeat switch { RepeatMode.List => "repeatAll", RepeatMode.Track => "repeatOne", _ => "repeatOff" }
         };

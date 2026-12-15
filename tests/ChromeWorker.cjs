@@ -50,22 +50,15 @@ assert.equal(a.sent[0].position,42);
 assert.equal(b.sent.length,0);
 a.onMessage.fire({type:'result',id:yt.id,request:12,ok:true});
 assert.equal(host.sent.at(-1).id,vk.id);
-b.onMessage.fire({type:'state',title:'YouTube song',canPlay:true,likeKey:'safe_key-1',liked:false});
-assert.equal(host.sent.at(-1).liked,false);
-host.onMessage.fire({type:'command',id:yt.id,request:13,action:'like',likeKey:'wrong'});
-assert.equal(host.sent.at(-1).ok,false);
-assert.equal(b.sent.length,0);
-host.onMessage.fire({type:'command',id:yt.id,request:14,action:'like',likeKey:'safe_key-1'});
-assert.equal(b.sent[0].action,'like');
-assert.equal(b.sent[0].likeKey,'safe_key-1');
-assert.equal(a.sent.length,1);
-a.onMessage.fire({type:'state',title:'Forged',canPlay:true,likeKey:'https://example.com',liked:true});
-assert.equal(host.sent.at(-1).liked,undefined);
+// Old documents may still send library state until they are refreshed.
+b.onMessage.fire({type:'state',title:'YouTube song',canPlay:true,likeKey:'old',liked:false});
+assert(!('liked' in host.sent.at(-1)) && !('likeKey' in host.sent.at(-1)));
+for (const action of ['like','unlike']) {
+  host.onMessage.fire({type:'command',id:yt.id,request:13,action,likeKey:'old'});
+  assert.equal(b.sent.length,0);
+}
 chrome.tabs.onUpdated.fire(3,{url:'https://www.youtube.com/watch?v=0123456789a'});
 assert.equal(host.sent.at(-1).youtube,'0123456789a');
-assert.equal(host.sent.at(-1).likeKey,undefined);
-host.onMessage.fire({type:'command',id:yt.id,request:15,action:'unlike',likeKey:'safe_key-1'});
-assert.equal(host.sent.at(-1).ok,false);
 for (const why of ['discarded','frozen']) {
   const cold = tab(9,'https://www.youtube.com/watch?v=AbC12345678');
   chrome.tabs.onUpdated.fire(9,{[why]:true});

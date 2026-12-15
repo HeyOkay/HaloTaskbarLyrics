@@ -93,8 +93,6 @@ public static class L
         ["share"] = ("Share", "Поделиться"),
         ["like"] = ("Like", "Нравится"),
         ["unlike"] = ("Remove like", "Убрать отметку «Нравится»"),
-        ["vkAdd"] = ("Add to My Music", "Добавить в мою музыку"),
-        ["vkRemove"] = ("Remove from My Music", "Удалить из моей музыки"),
         ["likeFailed"] = ("Couldn’t update like", "Не удалось изменить отметку"),
         ["linkCopied"] = ("Link copied", "Ссылка скопирована"),
         ["copyFailed"] = ("Couldn't copy - the clipboard is busy", "Не удалось скопировать - буфер обмена занят"),
