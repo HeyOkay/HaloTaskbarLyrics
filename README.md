@@ -36,7 +36,7 @@ next to a small ring that breathes with the music.
 
 The widget, lyrics panel and menus use Win32, SkiaSharp and DirectWrite.
 Settings opens on demand in a second process of the same executable using WinUI 3.
-The [previous preview](https://github.com/HeyOkay/HaloTaskbarLyrics/releases/tag/v0.4.0-preview.1) uses WPF.
+[Download the Windows x64 ZIP and checksum](https://github.com/HeyOkay/HaloTaskbarLyrics/releases/tag/v0.5.0-preview.1).
 
 New profiles start in English with a left-aligned line, Google Sans 15 (Segoe UI fallback),
 and the sound-reactive Start button. Autostart and diagnostic logging are off.
@@ -67,7 +67,9 @@ unknown publisher. Click **More info → Run anyway**. You can compare the file 
   after a few seconds they return to the current line.
 - Select **Left edge** under **Ring position** in Settings to place the ring in the first
   free taskbar slot with lyrics on its right. The ring moves past Widgets or Start when
-  they occupy that slot. Unlock the widget to drag it manually.
+  they occupy that slot. Other positions put the ring next to Start or the system tray.
+  **Left of first app** requires the Windhawk mod **Start button always on the left**.
+  Unlock the widget to drag it manually.
 - **Right-click** the ring or the half of the lyrics line nearest it for **Settings**,
   **Reload lyrics**, **Sync** and **Exit**. Choose **Settings → Text** to change the font,
   size and weight. Saved animations and effects still apply with their controls hidden.
@@ -94,8 +96,8 @@ Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
 
 ### Likes and dislikes in Yandex Music for Windows
 
-The desktop app shows a crossed-out heart on the left and a heart on the right in
-the flyout. The widget checks the title and artist before using the player's
+The flyout shows a circled minus for dislike on the left and a heart for like on the right.
+The widget checks the title and artist before using the player's
 accessible rating buttons. Disliking a song in My Vibe may skip to the next track.
 You can click either rating while the song details are updating. If the player is minimized
 or completely covered, the widget briefly shows it without taking focus to verify the song
