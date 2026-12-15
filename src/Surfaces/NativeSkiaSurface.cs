@@ -315,6 +315,26 @@ internal abstract class NativeSkiaSurface : IDisposable
         Light=light;if(Handle!=0)ApplyMaterial();
         OnThemeChanged(light);colorRefresh?.Request();Invalidate();
     }
+    // Follow an anchor within the same work area. No new pixels, size,
+    // opacity or stacking order are needed for a rigid translation.
+    protected bool TryTranslateTo(int left, int top)
+    {
+        if (!IsVisible || disposed || !mapped || animating || preparing || presenting ||
+            !SlideAsGroup || !FixedOverlayGeometry || presentationRect is not { } old ||
+            old.Width != width || old.Height != height) return false;
+        if (old.Left == left && old.Top == top) return true;
+        presenting = true;
+        try
+        {
+            x = left;
+            y = top;
+            presentationRect = new(left, top, left + width, top + height);
+            MoveGroup();
+            ApplyViewport(presentationRect.Value);
+            return true;
+        }
+        finally { presenting = false; }
+    }
     protected void RepositionAt(int x,int y,int widthPx,int heightPx,bool light)
     {
         if(!IsVisible){ShowAt(x,y,widthPx,heightPx,light);return;}

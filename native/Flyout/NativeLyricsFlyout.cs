@@ -217,6 +217,9 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         float target = showLyrics || expanded || expansion > 0 || holdUntil > now ? Box : 0;
         contentHeight = opening ? target : Ease(contentHeight, target, dt, .12f);
         boxHeight = PickerHeight(contentHeight);
+        // Track the ring at the widget cadence even when paused lyrics only
+        // repaint a few times per second. Hit testing needs the new origin.
+        bool needsPlacement = !opening && !IsEntering && !FollowRing();
         RefreshHover();
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
@@ -227,12 +230,34 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
             covers.Moving || now < lineChanged + 1.3 ||
             now < wheelUntil + 1 || contentHeight != target || coverProgress != (expanded ? 1 : 0) ||
             lyricAlpha is > 0 and < 1;
-        if (moving || now - lastPaint >= (host.Prefs.Glow ? .05 : .25))
+        if (needsPlacement || moving || now - lastPaint >= (host.Prefs.Glow ? .05 : .25))
         {
             if (!opening && IsEntering) InvalidateOnMotionFrame();
             else Present(opening);
             lastPaint = now;
         }
+    }
+
+    bool FollowRing()
+    {
+        var anchor = host.FlyoutAnchor;
+        if (anchor == (anchorX, anchorY)) return true;
+        var (work, edge, dpi) = monitor;
+        if (nextMonitorCheck == 0 || Scale != dpi / 96f || anchor.Y != anchorY ||
+            edge is not (TrayTaskbarEdge.Bottom or TrayTaskbarEdge.Top) ||
+            anchor.X < work.Left || anchor.X >= work.Right) return false;
+        var target = Place(anchor.X, anchor.Y, frame.Width, frame.Height);
+        if (!TryTranslateTo(target.X, target.Y)) return false;
+        frame = target;
+        (anchorX, anchorY) = anchor;
+        return true;
+    }
+
+    PopupPlacement Place(int x, int y, int width, int height)
+    {
+        var (work, edge, dpi) = monitor;
+        return TrayPopupPlacement.AtEdge(x, y, width, height,
+            new(work.Left, work.Top, work.Width, work.Height), edge, dpi);
     }
 
     void Present(bool opening)
@@ -267,8 +292,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         int width = (int)Math.Round(PanelWidth * scale * fit);
         int height = (int)Math.Ceiling((PlayerHeight + boxHeight + Math.Min(Pad, boxHeight)) * scale * fit);
         int full = edge == TrayTaskbarEdge.Bottom ? (int)Math.Ceiling(FullHeight * scale * fit) : height;
-        var target = TrayPopupPlacement.AtEdge(anchorX, anchorY, width, full,
-            new(work.Left, work.Top, work.Width, work.Height), edge, dpi);
+        var target = Place(anchorX, anchorY, width, full);
         int nextInset = Math.Max(0, target.Height - height);
         resizing = inset != nextInset;
         inset = nextInset;

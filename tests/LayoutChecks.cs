@@ -12,8 +12,42 @@ internal static class LayoutChecks
         public void Dispose() => Armed = false;
     }
 
+    static void CheckBatteryFollow()
+    {
+        foreach (uint dpi in new uint[] { 96, 120, 144, 192 })
+        foreach (int hz in new[] { 60, 120, 144, 240 })
+        {
+            int Px(int dip) => (int)Math.Round(dip * dpi / 96d);
+            var work = new PopupWorkArea(-Px(1920), 0, Px(1920), Px(1032));
+            var slide = new BatterySlide();
+            slide.Advance(Px(37), 0, false);
+            NativeSurfaceLayerPosition[] Layers(int center)
+            {
+                var p = TrayPopupPlacement.AtEdge(center, Px(1056), Px(380), Px(510),
+                    work, TrayTaskbarEdge.Bottom, dpi);
+                int expected = Math.Min(center, -Px(12) - (p.Width + 1) / 2);
+                if (p.X + p.Width / 2 != expected) throw new Exception("Card lost the ring or tray inset");
+                return [new(1, new(p.X, p.Y + Px(12), p.X + p.Width, p.Y + p.Height)),
+                        new(2, new(p.X, p.Y, p.X + p.Width, p.Y + p.Height))];
+            }
+            int Center() => -Px(150) - slide.Position;
+            var prior = Layers(Center());
+            for (int i = 0; i <= hz / 2; i++)
+            {
+                double ms = 1000d * i / hz;
+                slide.Advance(Px(ms < 200 ? 74 : 37), ms, true);
+                var current = Layers(Center());
+                if (!NativeSurfaceWindowBatch.IsTranslation(prior, current))
+                    throw new Exception("Battery motion must preserve glass and content geometry");
+                prior = current;
+            }
+        }
+        Console.WriteLine("OK HaloBattery flyout layers follow the ring through edge clamping at 60-240 Hz");
+    }
+
     static void CheckSlide()
     {
+        CheckBatteryFollow();
         NativeSurfaceLayerPosition[] layers = [new(1,new(15,727,490,1365)),new(2,new(15,1188,490,1365))];
         NativeSurfaceLayerPosition[] moved = [new(1,new(15,737,490,1375)),new(2,new(15,1198,490,1375))];
         if (!NativeSurfaceWindowBatch.IsTranslation(layers,moved) ||
