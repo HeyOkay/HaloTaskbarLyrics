@@ -130,13 +130,13 @@ internal sealed partial class WidgetSurface : IDisposable
                 center, slot, scale, light, band);
     }
 
-    internal void Present(nint hwnd, int left, int y, int width)
+    internal void Present(nint hwnd, int left, int y, int width, byte opacity = 255)
     {
         Canvas.Flush();
         var dest = new POINT(left, y);
         var size = new SIZE(width, Height);
         var source = new POINT(Width - width, 0);
-        var blend = new BLEND { Alpha = 255, Format = 1 };
+        var blend = new BLEND { Alpha = opacity, Format = 1 };
         if (!UpdateLayeredWindow(hwnd, 0, ref dest, ref size, dc, ref source, 0, ref blend, 2))
             throw new Win32Exception();
     }

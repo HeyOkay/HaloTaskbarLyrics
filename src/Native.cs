@@ -303,13 +303,16 @@ internal static class Native
         return child != 0 && GetWindowRect(child, out var r) && r.Width > 0 ? r.Left : null;
     }
 
-    /// <summary>Leave the visible HaloBattery strip free, including while it expands.</summary>
-    public static int BeforeBattery(nint shell, int edge, int top)
+    internal static nint BatteryWindow(nint shell) => FindWindowEx(shell, 0, "HaloBattery.OneRing", null);
+
+    internal static int BatteryWidth(nint halo, int edge, int top)
     {
-        nint halo = FindWindowEx(shell, 0, "HaloBattery.OneRing", null);
         return halo != 0 && IsWindowVisible(halo) && GetWindowRect(halo, out var r)
-            && r.Top == top && Math.Abs(r.Right - edge) <= 2 && r.Left > 0 ? r.Left : edge;
+            && r.Top == top && Math.Abs(r.Right - edge) <= 2 && r.Left > 0 && r.Width > 0 ? r.Width : 0;
     }
+
+    public static int BeforeBattery(nint shell, int edge, int top) =>
+        edge - BatteryWidth(BatteryWindow(shell), edge, top);
 
     public static int? GetTrayNotifyLeft(IntPtr taskbar)
     {

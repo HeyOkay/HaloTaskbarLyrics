@@ -33,6 +33,8 @@ internal sealed partial class NativeWidget
     bool IconsDock => _settings.DockToIcons || _settings.DockToFirstIcon;
     int? _trayLeft;
     int _trayButton;
+    nint _batteryWindow;
+    BatterySlide _battery;
     TaskbarLayout.Slot[]? _leftSlots;
     long _nextSlotRead;
     bool _readingSlots;
@@ -177,6 +179,18 @@ internal sealed partial class NativeWidget
         if (moved && !_dragging && (IconsDock || _settings.DockToLeft)) PlaceWindow();
     }
 
+    void FollowBattery(double now)
+    {
+        if (!_settings.DockToTray || _bar is not { } bar || _trayLeft is not int edge) return;
+        // Only sample the cached neighbour. Don't trigger a taskbar UIA
+        // rescan or invalidate the in-flight Explorer measurement per frame.
+        int width = Native.BatteryWidth(_batteryWindow, edge, bar.Top);
+        int target = BatterySlide.Occupied(width, bar.Dpi);
+        bool animate = _visible && !_dockFade.Active &&
+            (target == _battery.Target || AnimationsEnabled());
+        if (_battery.Advance(target, now, animate) && !_dragging) PlaceWindow();
+    }
+
     // One UIA job at a time. Never apply data from a previous shell, DPI,
     // taskbar geometry or docking mode to the next layout.
     async void MeasureBar()
@@ -230,14 +244,16 @@ internal sealed partial class NativeWidget
             if (_lastDpi != 0) _dpiUntil = now + 1300;
             _lastDpi = bar.Dpi;
         }
+        _batteryWindow = _settings.DockToTray ? Native.BatteryWindow(bar.Shell) : 0;
         int edge = _bar == bar && Native.GetTrayNotifyLeft(bar.Shell) == null && _trayLeft.HasValue
-            ? _trayLeft.Value : Native.BeforeBattery(bar.Shell, bar.Right, bar.Top);
+            ? _trayLeft.Value : bar.Right;
         if (_bar != bar || _trayLeft != edge)
         {
             bool resized = _bar is not { } old || old.Shell != bar.Shell || old.Dpi != bar.Dpi ||
                            old.Top != bar.Top || old.Height != bar.Height;
             if (resized)
             {
+                _battery = default;
                 _leftSlots = null;
                 _nextSlotRead = 0;
                 _strip.Reset();

@@ -86,6 +86,9 @@ internal sealed partial class NativeWidget
         _dragMoved = true;
         _ringPressed = false;
         _settings.DockToTray = _settings.DockToIcons = _settings.DockToLeft = _settings.DockToFirstIcon = false;
+        _dock = Dock;
+        _dockFade = default;
+        _battery = default;
         if (PlaceWindow(_initialX + dx) is int x && Native.GetTaskbarRect() is { } bar)
         {
             _settings.X = x;

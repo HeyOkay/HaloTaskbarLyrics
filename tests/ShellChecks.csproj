@@ -42,6 +42,7 @@
     <Compile Include="../native/Widget/StartWash.Smooth.cs" />
     <Compile Include="../ui/WindowStateStore.cs" />
     <Compile Include="../src/Taskbar/TaskListMotion.cs" />
+    <Compile Include="../src/Taskbar/WidgetMotion.cs" />
     <Compile Include="../src/Taskbar/WidgetHighlight.cs" />
     <Compile Include="../src/Taskbar/FrameRecovery.cs" />
     <Compile Include="../src/Taskbar/TaskbarGlyphs.cs" />

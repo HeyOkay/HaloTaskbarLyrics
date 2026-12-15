@@ -31,6 +31,11 @@ internal sealed partial class NativeWidget : IDisposable
     readonly MusicPulse music = new();
     double _press, _fade, _textAlpha = 1;
     WidgetHighlight _highlight;
+    DockFade _dockFade;
+    POINT _fadeOrigin;
+    (bool Left, bool Start, bool First, bool Tray) _dock;
+    (bool, bool, bool, bool) Dock => (_settings.DockToLeft, _settings.DockToIcons,
+        _settings.DockToFirstIcon, _settings.DockToTray);
     readonly record struct PausedFrame(int X, int Y, int Width, int Height, int ButtonLeft,
         double Hue, double Level, double Envelope, double Fade, double Press, double Text,
         TrackInfo? Track, List<LyricLine>? Lines, TimeSpan Position);
@@ -41,13 +46,15 @@ internal sealed partial class NativeWidget : IDisposable
     internal (int X, int Y) Center => (_bounds.Left + (int)Math.Round(_ringX,MidpointRounding.AwayFromZero),
         _bounds.Top + (int)Math.Round(_centerY));
     internal bool Animating => _tracking && _bar != null &&
-        (_strip.Active || _startStrip.Active || _start?.Animating == true || _dragging || _highlight.Moving ||
+        (_strip.Active || _startStrip.Active || _battery.Moving || _dockFade.Active ||
+         _start?.Animating == true || _dragging || _highlight.Moving ||
          _fade < 1 || _press != (_ringPressed || _host.FlyoutOpen ? 1 : 0) ||
          _textAlpha != (_host.FlyoutOpen ? 0 : 1) || _lyrics.Animating);
 
     internal NativeWidget(NativeHost host)
     {
         _host = host;
+        _dock = Dock;
         _lyrics = new(host, _palette);
         var cls = NativeSurfaceCursor.WindowClass(ClassName, Procedure);
         if (RegisterClassW(ref cls) == 0 && Marshal.GetLastWin32Error() != 1410)
@@ -72,6 +79,17 @@ internal sealed partial class NativeWidget : IDisposable
     internal void Refresh()
     {
         if (!_tracking) return;
+        if (_dock != Dock)
+        {
+            _dock = Dock;
+            _battery = default;
+            if (_visible && _surface != null && !_dragMoved && !_dragging && AnimationsEnabled())
+            {
+                if (!_dockFade.Leaving) _fadeOrigin = Local(_bounds.Left, _bounds.Top);
+                _dockFade.Begin(MotionTime);
+                HideTip();
+            }
+        }
         ApplySettings();
         // Keep the last known anchors while measuring again. Changing an
         // unrelated preference must not briefly send the ring to (0,0).
@@ -160,6 +178,8 @@ internal sealed partial class NativeWidget : IDisposable
     {
         if (!_visible) return;
         _visible = false;
+        _dockFade = default;
+        _battery = default;
         _highlight = default;
         CancelPress();
         HideTip();
@@ -208,7 +228,7 @@ internal sealed partial class NativeWidget : IDisposable
             h = tb.Height;
             int button = WidgetHighlight.ButtonSize(h, (float)scale);
             var anchor = _settings.DockToFirstIcon ? _firstRect : _startRect;
-            int? edge = _settings.DockToTray ? _trayLeft : IconsDock ? anchor?.Left : null;
+            int? edge = _settings.DockToTray ? _trayLeft - _battery.Reserved : IconsDock ? anchor?.Left : null;
             int slot = _settings.DockToTray ? _trayButton : anchor?.Width ?? 0;
             int? occupied = _settings.DockToTray ? _lastRight :
                 _settings.DockToFirstIcon ? _startRect?.Right : null;
@@ -221,6 +241,7 @@ internal sealed partial class NativeWidget : IDisposable
                 : TaskbarLayout.Measure(tb.Left, tb.Right, scale, _settings.Width, edge, occupied, Math.Max(slot, button), manual, desiredX);
             w = layout.Width;
             x = layout.X;
+            if (_settings.DockToTray && layout.Docked) x += _battery.Reserved - _battery.Position;
             if (_settings.DockToLeft) slot = Math.Min(w, TaskbarLayout.LeftSlot(scale));
             docked = layout.Docked;
             if (docked && slot > 0) column = slot;
@@ -300,6 +321,8 @@ internal sealed partial class NativeWidget : IDisposable
         FlyoutPulse = music.Advance(level, _settings.Visualizer);
         var (noteLevel, attack, glow) = FlyoutPulse;
         double motionTime = MotionTime;
+        _dockFade.Advance(motionTime);
+        FollowBattery(motionTime);
         double seconds = motionTime / 1000;
         // A paused track needs only the slow palette drift. Keep the
         // shell, input and any lyric transitions at the live frame rate.
@@ -308,6 +331,12 @@ internal sealed partial class NativeWidget : IDisposable
         _start?.Animate(motionTime, react ? noteLevel : 0, _settings.Glow, react ? attack : 0,
             react ? glow : .15, react && playing ? seconds : 0, _startStrip.Active);
         if (!_ready && now < _revealAt || _bounds.Width <= 0 || _bounds.Height <= 0) return;
+        if (_dockFade.Leaving && _surface != null)
+        {
+            // Fade the last complete frame while the new anchor is measured.
+            _surface.Present(_hwnd, _fadeOrigin.X, _fadeOrigin.Y, _surface.Width, _dockFade.Alpha);
+            return;
+        }
         bool dot = _ringPressed || _host.FlyoutOpen;
         bool over = _over && GetCursorPos(out var cursor) && ContainsRing(cursor.X, cursor.Y);
         bool active = over || (_host.FlyoutOpen && !MenuWindow.IsPresented);
@@ -317,7 +346,7 @@ internal sealed partial class NativeWidget : IDisposable
         _fade = Follow(_fade, 1, .06);
         _textAlpha = Follow(_textAlpha, _host.FlyoutOpen ? 0 : 1, .18);
         PausedFrame? frame = null;
-        if (!playing && !_lyrics.Animating && !_dragging)
+        if (!playing && !_lyrics.Animating && !_dragging && !_dockFade.Active)
         {
             frame = new PausedFrame(_bounds.Left, _bounds.Top, _bounds.Width, _bounds.Height, _buttonLeft,
                 _settings.Glow ? hueTime : 0, noteLevel, glow, _fade, _press, _textAlpha,
@@ -346,7 +375,7 @@ internal sealed partial class NativeWidget : IDisposable
         _palette.DrawRing(canvas, cx, cy, _scale, _fade, _press, noteLevel,
             attack, glow, hueTime, _sung, _settings.Glow, _host.Light);
         var pos = Local(_bounds.Left, _bounds.Top);
-        _surface.Present(_hwnd, pos.X, pos.Y, _bounds.Width);
+        _surface.Present(_hwnd, pos.X, pos.Y, _bounds.Width, _dockFade.Alpha);
         PositionHitSlot();
         _lastPausedFrame = frame;
         if (!_visible)

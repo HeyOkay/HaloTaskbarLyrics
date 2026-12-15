@@ -334,6 +334,50 @@ internal static class LayoutChecks
             Assert(drag.X + drag.Width == 2560 && !drag.Docked, "Drag clamp");
         }
         Console.WriteLine("OK left ring, weather widths, Start alignment and constrained layouts");
+        foreach (uint dpi in new uint[] { 96, 120, 144, 168, 192, 288 })
+        {
+            int Px(int dip) => (int)Math.Round(dip * dpi / 96d, MidpointRounding.AwayFromZero);
+            foreach (int pitch in new[] { Px(32), Px(37), Px(44) })
+            {
+                Assert(BatterySlide.Occupied(pitch, dpi) == pitch, "Single battery has no mask ramp");
+                foreach (int devices in new[] { 2, 3, 5 })
+                    Assert(BatterySlide.Occupied(devices * pitch + Px(20), dpi) == devices * pitch,
+                        "Exclude only HaloBattery's transparent ramp");
+            }
+        }
+        var slide = new BatterySlide();
+        slide.Advance(46, 0, false);
+        slide.Advance(92, 1, true);
+        Assert(slide.Position == 46 && slide.Reserved == 92, "Preserve initial position on expansion");
+        for (int i = 1; i <= 21; i++)
+        {
+            int last = slide.Position;
+            slide.Advance(92, 1 + 8 * i, true);
+            Assert(slide.Position >= last && slide.Position <= last + 7 && slide.Reserved == 92,
+                "Smooth expansion without repeated mask resizes");
+        }
+        Assert(slide.Position == 92 && !slide.Moving, "Expanded endpoint");
+        slide.Advance(46, 200, true);
+        slide.Advance(46, 275, true);
+        Assert(slide.Position == 69 && slide.Reserved == 92, "Collapse halfway");
+        slide.Advance(92, 275, true);
+        Assert(slide.Position == 69, "Reverse slide without teleporting");
+        slide.Advance(0, 300, false);
+        Assert(slide.Position == 0 && slide.Reserved == 0 && !slide.Moving, "Battery exit without animations");
+        var fade = new DockFade();
+        Assert(fade.Alpha == 255, "Default widget opacity");
+        fade.Begin(0);
+        fade.Advance(50);
+        Assert(fade.Leaving && fade.Alpha == 128, "Fade old position");
+        fade.Advance(100);
+        Assert(!fade.Leaving && fade.Alpha == 0, "Change anchors at zero opacity");
+        fade.Advance(180);
+        Assert(fade.Alpha == 128, "Fade new position");
+        fade.Begin(180);
+        Assert(fade.Alpha == 128 && fade.Leaving, "Rapid position switch preserves opacity");
+        fade.Advance(450);
+        Assert(!fade.Active && fade.Alpha == 255, "Restore full opacity");
+        Console.WriteLine("OK HaloBattery visible cells, reversible slide and dock fade");
         var filter = new AnchorFilter();
         Assert(AnchorFilter.KeepStart(1, 1500), "Keep leftmost Start when Explorer briefly drops its peer");
         Assert(!AnchorFilter.KeepStart(720, 1500), "Do not retain a stale moving click target");
