@@ -50,12 +50,16 @@ internal sealed partial class NativeWidget
         _tip.Advance();
     }
 
-    void BeginPress()
+    // WM_LBUTTON* is relative to the input slot. Sampling GetCursorPos
+    // here can turn a quick click into a drag while the UI finishes a frame.
+    POINT PressPoint(nint lp) => new(_hitRect.Left + (short)lp, _hitRect.Top + (short)(lp >> 16));
+
+    void BeginPress(nint lp)
     {
         _host.Wake();
         HideTip();
         MenuWindow.CloseOpen();
-        if (!GetCursorPos(out var cursor)) return;
+        var cursor = PressPoint(lp);
         _pressX = cursor.X;
         _initialX = _bounds.Left;
         _ringPressed = ContainsRing(cursor.X, cursor.Y);
@@ -69,6 +73,7 @@ internal sealed partial class NativeWidget
     {
         if (!_over)
         {
+            _host.Wake();
             _over = true;
             _tipAt = Environment.TickCount64 + 600;
             var track = new TRACKMOUSEEVENT
@@ -96,10 +101,11 @@ internal sealed partial class NativeWidget
         if (save) _host.Save();
     }
 
-    void EndPress()
+    void EndPress(nint lp)
     {
-        bool click = _ringPressed && GetCursorPos(out var p) && _hitRect.Contains(p.X, p.Y) &&
-            Math.Abs(p.X - _pressX) < 4;
+        var p = PressPoint(lp);
+        bool click = _ringPressed && ContainsRing(p.X, p.Y) &&
+            (!_dragging || Math.Abs(p.X - _pressX) < 4);
         CancelPress();
         if (click && (!_closeFlyout || _host.FlyoutOpen)) _host.ToggleFlyout();
         _host.Wake();
@@ -140,11 +146,11 @@ internal sealed partial class NativeWidget
                     case 0x0200: self.MovePointer(); return 0;
                     case 0x02A3:
                         self._over = false;
-                        self._ringPressed = false;
+                        if (GetCapture() != self._hit) self._ringPressed = false;
                         self.HideTip();
                         return 0;
-                    case 0x0201: self.BeginPress(); return 0;
-                    case 0x0202: self.EndPress(); return 0;
+                    case 0x0201: self.BeginPress(lp); return 0;
+                    case 0x0202: self.EndPress(lp); return 0;
                     case 0x001F: case 0x0215: self.CancelPress(); break;
                     case 0x0204: self._closeMenu = MenuWindow.IsPresented; return 0;
                     case 0x0205: case 0x007B:

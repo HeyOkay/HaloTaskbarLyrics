@@ -205,8 +205,6 @@ internal sealed partial class NativeLyricsFlyout
         float fill = Smooth(negative ? dislike.Fill : like.Fill);
         canvas.Scale(1 + .09f * MathF.Sin(fill * MathF.PI));
         var color = over ? accent : Mix(foreground, accent, fill);
-        if (!over && PendingRatingInfo && fill == 0 && (NeedsRestore || emptyReads >= 3))
-            color = Alpha(color, .6f);
         if (negative)
         {
             if (dislikeGap == null)

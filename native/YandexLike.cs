@@ -4,12 +4,32 @@ using System.Runtime.InteropServices;
 namespace TaskbarLyrics;
 
 internal enum Rating { Like, Dislike }
+
+// Pointer capture belongs to the track and source. A background accessibility
+// read can complete between mouse down and up without invalidating the click.
+internal readonly record struct RatingTarget(TrackInfo Song, int Selection)
+{
+    internal bool Matches(TrackInfo? song, int selection) => Selection == selection &&
+        song != null && Song.SessionVersion == song.SessionVersion && Song.Identity == song.Identity &&
+        Song.Source == song.Source && Song.Artist == song.Artist && Song.Title == song.Title;
+}
+
 internal readonly record struct PlayerRatings(bool? Like, bool? Dislike, nint RestoreWindow = 0)
 {
     internal bool? this[Rating kind] => kind == Rating.Like ? Like : Dislike;
     internal bool NeedsRestore => RestoreWindow != 0;
     internal bool Unknown => Like == null && Dislike == null;
-    internal bool Available(Rating kind) => NeedsRestore || this[kind].HasValue;
+    // A frozen renderer can still have the pre-click state, but it can
+    // also have newer data after an external edit. Protect only a pending
+    // local change. Missing fields never mean "unselected".
+    internal PlayerRatings Merge(PlayerRatings? reading, bool pending = false)
+    {
+        if (reading is not { } next) return this;
+        if (pending && next.NeedsRestore)
+            return new(Like ?? next.Like, Dislike ?? next.Dislike, next.RestoreWindow);
+        return new(next.Like ?? (next.Dislike == true ? false : Like),
+            next.Dislike ?? (next.Like == true ? false : Dislike), next.RestoreWindow);
+    }
     internal PlayerRatings WithRating(Rating kind, bool enabled) => kind == Rating.Like
         ? new(enabled, enabled && Dislike.HasValue ? false : Dislike)
         : new(enabled && Like.HasValue ? false : Like, enabled);
@@ -27,8 +47,101 @@ internal static class YandexLike
     internal static Task<PlayerRatings?> ReadAsync(string title, string artist) =>
         Task.Run(() => Access(title, artist, null, false));
 
-    // SW_SHOWNOACTIVATE keeps the flyout in front. Only restore on a
-    // deliberate click, never during a background rating poll.
+    // A user click may arrive before the first poll, during a transient
+    // empty read or while the minimized player still lists the old track.
+    // Only an awake, validated control can supply the state to toggle.
+    internal static async Task<PlayerRatings?> ResolveClickAsync(Rating kind, nint cachedWindow,
+        Func<bool> current, Func<Task<PlayerRatings?>> read, Action<nint> restore)
+    {
+        nint requested = 0;
+        if (cachedWindow != 0 && current())
+        {
+            restore(cachedWindow);
+            requested = cachedWindow;
+        }
+        for (int attempt = 0; attempt < 8 && current(); attempt++)
+        {
+            if (attempt > 0 || requested != 0) await Task.Delay(attempt < 2 ? 85 : 130);
+            if (!current()) break;
+            var value = await read();
+            if (!current()) break;
+            if (value is not { } pair) continue;
+            if (!pair.NeedsRestore)
+            {
+                if (pair[kind].HasValue) return pair;
+            }
+            else if (requested == 0)
+            {
+                restore(pair.RestoreWindow);
+                requested = pair.RestoreWindow;
+            }
+        }
+        return null;
+    }
+
+    // Chromium also freezes accessibility updates when the entire window
+    // is covered. Probe the client area without activating it or reading pixels.
+    [StructLayout(LayoutKind.Sequential)]
+    struct Bounds { internal int Left, Top, Right, Bottom; }
+    static bool Covered(nint window)
+    {
+        if (!GetWindowRect(window, out var r)) return false;
+        int width = r.Right - r.Left, height = r.Bottom - r.Top;
+        if (width < 64 || height < 64) return false;
+        GetWindowThreadProcessId(window, out int pid);
+        for (int i = 0; i < 9; i++)
+        {
+            int x = r.Left + 22 + (width - 44) * (i % 3) / 2;
+            int y = r.Top + 22 + (height - 44) * (i / 3) / 2;
+            nint top = WindowFromPoint((long)y << 32 | (uint)x);
+            if (top == window || GetWindowThreadProcessId(top, out int owner) != 0 && owner == pid) return false;
+        }
+        return true;
+    }
+
+    const uint ReorderOnly = 0x4000 | 0x200 | 0x10 | 0x02 | 0x01; // async, no owner, focus or geometry change
+    internal readonly record struct Presentation(nint Window, nint Above = 0)
+    {
+        internal void RestoreOrder()
+        {
+            if (Window == 0) return;
+            if (Above == 0) { MinimizeAgain(Window); return; }
+            if (GetForegroundWindow() == Window || !IsWindowVisible(Window) || IsIconic(Window) ||
+                !IsPlayer(Window) || !IsWindowVisible(Above) || (GetWindowLongW(Above, -20) & 8) != 0) return;
+            SetWindowPos(Window, Above, 0, 0, 0, 0, ReorderOnly);
+        }
+    }
+
+    // Only on a deliberate click. Leave a window the user switches to alone.
+    internal static Presentation ShowForRating(nint window)
+    {
+        if (window == 0 || !IsWindowVisible(window) || !IsPlayer(window)) return default;
+        bool minimized = IsIconic(window);
+        nint above = 0;
+        if (minimized)
+        {
+            if (!Restore(window)) return default;
+        }
+        else
+        {
+            if (!Covered(window)) return default;
+            above = GetWindow(window, 3); // GW_HWNDPREV
+            for (int i = 0; i < 64 && above != 0 && !IsWindowVisible(above); i++)
+                above = GetWindow(above, 3);
+            if (above == 0 || !IsWindowVisible(above) || (GetWindowLongW(above, -20) & 8) != 0) return default;
+            // Reordering a covered renderer alone can leave it on the old
+            // song. Queue a real visibility transition on its owning thread.
+            if (!ShowWindowAsync(window, 7)) return default;
+            ShowWindowAsync(window, 4);
+        }
+        // HWND_TOP can leave the player behind the foreground window.
+        // Queue both operations together, never hold topmost across awaits.
+        if ((GetWindowLongW(window, -20) & 8) == 0 &&
+            SetWindowPos(window, -1, 0, 0, 0, 0, ReorderOnly))
+            SetWindowPos(window, -2, 0, 0, 0, 0, ReorderOnly);
+        return new(window, above);
+    }
+
     internal static bool Restore(nint window) =>
         window != 0 && IsIconic(window) && IsWindowVisible(window) && IsPlayer(window) &&
         ShowWindowAsync(window, 4);
@@ -64,7 +177,8 @@ internal static class YandexLike
                     window = FindWindowExW(0, window, "Chrome_WidgetWin_1", null);
                     if (window == 0) break;
                     if (!IsPlayer(window)) continue;
-                    bool asleep = kind == null && IsIconic(window) && IsWindowVisible(window);
+                    bool asleep = IsWindowVisible(window) && (IsIconic(window) || Covered(window));
+                    if (asleep && kind != null) return null;
                     if (asleep) minimized = window;
                     Guid iid = Accessible;
                     if (AccessibleObjectFromWindow(window, -4, ref iid, out nint root) < 0 || root == 0) continue;
@@ -150,8 +264,8 @@ internal static class YandexLike
     static string Clean(string text) => string.Join(' ', text.Replace('—', '-').Replace('–', '-')
         .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-    // Duets use a menu button containing separate text nodes for each
-    // name and the commas between them. A solo artist is usually a link.
+    // Both the artist menu and the wide player can split a credit into
+    // separate text nodes for each name and the commas between them.
     internal static string ArtistCaption(IEnumerable<string> parts) =>
         string.Join(", ", parts.Select(Clean).Where(part => part is not ("" or ",")));
 
@@ -161,8 +275,22 @@ internal static class YandexLike
         var performer = Clean(artist);
         if (track.Length == 0 || performer.Length == 0 ||
             !playerText.Contains(track, StringComparer.OrdinalIgnoreCase)) return false;
-        if (vibeArtists == null) return playerText.Contains(performer, StringComparer.OrdinalIgnoreCase);
-        return string.Equals(string.Join(", ", vibeArtists), performer, StringComparison.OrdinalIgnoreCase);
+        if (vibeArtists != null)
+            return string.Equals(string.Join(", ", vibeArtists), performer, StringComparison.OrdinalIgnoreCase);
+
+        // The wide player exposes "Artist A", ", ", "Artist B" as
+        // siblings. Match the entire credit, never one of its members.
+        for (int i = 0; i < playerText.Count; i++)
+        {
+            string credit = playerText[i];
+            while (i + 2 < playerText.Count && playerText[i + 1] == ",")
+            {
+                credit += ", " + playerText[i + 2];
+                i += 2;
+            }
+            if (string.Equals(credit, performer, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     internal static Rating? Identify(string label) => label switch
@@ -326,6 +454,11 @@ internal static class YandexLike
     static extern nint FindWindowExW(nint parent, nint after, string cls, string? name);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int pid);
     [DllImport("user32")] static extern bool IsIconic(nint window);
+    [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out Bounds bounds);
+    [DllImport("user32")] static extern nint WindowFromPoint(long point);
+    [DllImport("user32")] static extern nint GetWindow(nint hwnd, uint command);
+    [DllImport("user32")] static extern int GetWindowLongW(nint hwnd, int index);
+    [DllImport("user32")] static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
     [DllImport("user32")] static extern bool IsWindowVisible(nint window);
     [DllImport("user32")] static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32")] static extern nint GetForegroundWindow();

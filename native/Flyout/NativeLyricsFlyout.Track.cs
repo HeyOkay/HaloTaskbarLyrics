@@ -27,7 +27,8 @@ internal sealed partial class NativeLyricsFlyout
         }
         track = host.Track;
         ResetPending();
-        ReleasePress();
+        if (pressedRating is not { } target || !target.Matches(track, host.Media.SelectionVersion))
+            ReleasePress();
         host.VideoPreview?.Observe();
         UpdateSource();
         int request = covers.Begin(track);

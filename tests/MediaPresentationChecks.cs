@@ -330,6 +330,13 @@ internal static class MediaPresentationChecks
             YandexLike.Matches("Miss You", "Oliver Tree, Robin Schulz", ["Miss You", duo], null) &&
             !YandexLike.Matches("Miss You", "Oliver Tree", ["Miss You"], [duo]),
             "Artist menu preserves all names and rejects a partial match");
+        List<string> wide = ["Player", "She's My Collar", "Gorillaz", ",", "Kali Uchis"];
+        Check(YandexLike.Matches("She's My Collar", "Gorillaz, Kali Uchis", wide, null) &&
+            !YandexLike.Matches("She's My Collar", "Gorillaz", wide, null) &&
+            !YandexLike.Matches("She's My Collar", "Kali Uchis", wide, null) &&
+            !YandexLike.Matches("She's My Collar", "Gorillaz, Someone", wide, null) &&
+            YandexLike.Matches("Trio", "A, B, C", ["Trio", "A", ",", "B", ",", "C"], null),
+            "Wide player joins adjacent artist links without accepting partial credits");
         Check(YandexLike.Identify("I don't like it") == Rating.Dislike &&
             YandexLike.Identify("Не нравится") == Rating.Dislike &&
             YandexLike.Identify("Нравится") == Rating.Like &&
@@ -344,13 +351,47 @@ internal static class MediaPresentationChecks
         Check(ratings[Rating.Like] == null && ratings[Rating.Dislike] == false, "Independent rating states");
         var stale = new PlayerRatings(null, null, 123);
         var cached = new PlayerRatings(true, false, 123);
+        var saved = new PlayerRatings(true, false);
+        Check(saved.Merge(new(false, false, 123), pending: true) == cached &&
+            cached.Merge(new(false, false, 123)) == new PlayerRatings(false, false, 123) &&
+            new PlayerRatings(false, false, 123).Merge(cached) == cached &&
+            cached.Merge(null) == cached && cached.Merge(new(null, false)) == saved &&
+            cached.Merge(new(false, false)) == new PlayerRatings(false, false) &&
+            saved.Merge(new(null, true)) == new PlayerRatings(false, true) &&
+            stale.Merge(saved) == saved, "Protect pending ratings but accept external changes on reopen");
         Check(cached.NeedsRestore && !cached.Unknown && cached.Like == true &&
             cached.WithRating(Rating.Like, false) == new PlayerRatings(false, false),
             "A minimized player can show its last reading but must wake before every toggle");
-        Check(stale.NeedsRestore && stale.Available(Rating.Dislike) && stale.Available(Rating.Like) &&
-            stale[Rating.Like] == null && stale[Rating.Dislike] == null &&
-            !ratings.NeedsRestore && !ratings.Available(Rating.Like) && ratings.Available(Rating.Dislike),
+        Check(stale.NeedsRestore && stale.Unknown && !ratings.NeedsRestore && !ratings.Unknown,
             "Stale minimized player offers restore without a writable rating");
+        var target = new RatingTarget(desktop, 5);
+        Check(target.Matches(desktop with { Album = "Updated album" }, 5) && !target.Matches(desktop, 6) &&
+            !target.Matches(desktop with { SessionVersion = desktop.SessionVersion + 1 }, 5) &&
+            !target.Matches(desktop with { Title = "Next track" }, 5) && !target.Matches(vk.Track, 5),
+            "Rating press survives refreshed metadata but not a song or player change");
+        Task.Run(async () =>
+        {
+            foreach (var kind in new[] { Rating.Like, Rating.Dislike })
+            {
+                var sequence = new Queue<PlayerRatings?>([null, stale, cached, new(false, true)]);
+                int restores = 0;
+                var actual = await YandexLike.ResolveClickAsync(kind, 0, () => true,
+                    () => Task.FromResult(sequence.Dequeue()), window =>
+                    {
+                        Check(window == 123, "Restore the minimized player");
+                        restores++;
+                    });
+                Check(actual?[kind] == (kind == Rating.Dislike) && restores == 1 && sequence.Count == 0,
+                    "One click waits for fresh ratings after switching while minimized");
+            }
+            bool current = true;
+            var cancelled = await YandexLike.ResolveClickAsync(Rating.Like, 0, () => current, () =>
+            {
+                current = false;
+                return Task.FromResult<PlayerRatings?>(cached);
+            }, _ => throw new Exception("Stale click restored an unrelated window"));
+            Check(cancelled == null, "Discard an in-flight read on track change");
+        }).GetAwaiter().GetResult();
         var whole = HeartBreak.At(0);
         var broken = HeartBreak.At(HeartBreak.Flight * .45);
         var endBreak = HeartBreak.At(HeartBreak.Duration);

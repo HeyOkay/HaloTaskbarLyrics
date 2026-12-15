@@ -42,6 +42,7 @@ internal sealed partial class NativeLyricsFlyout
         }
     }
     Target hover, pressed;
+    bool pointerInside;
     readonly float[] pressScale = new float[(int)Target.Lyric + 1];
     readonly float[] pressStart = new float[(int)Target.Lyric + 1];
     readonly double[] pressAt = new double[(int)Target.Lyric + 1];
@@ -76,14 +77,14 @@ internal sealed partial class NativeLyricsFlyout
         Target.Play => Controls.CanPlayPause,
         Target.Next => Controls.CanNext,
         Target.Repeat => Controls.CanRepeat,
-        Target.Like => ratingTarget?.Values.Available(Rating.Like) == true && !ratingBusy && !host.Media.WaitingForSource,
-        Target.Dislike => ratingTarget?.Values.Available(Rating.Dislike) == true && !ratingBusy && !host.Media.WaitingForSource,
+        Target.Like or Target.Dislike => ratingTarget is { } target && !ratingBusy &&
+            !host.Media.WaitingForSource && target.Matches(host.Track, host.Media.SelectionVersion),
         Target.Progress or Target.Lyric => CanSeek,
         Target.Scroll => CanScroll,
         _ => true
     };
 
-    Target Hit(float x, float y, out int index)
+    Target Hit(float x, float y, out int index, bool forHover = false)
     {
         index = -1;
         if (!IsOpen) return Target.None;
@@ -113,7 +114,8 @@ internal sealed partial class NativeLyricsFlyout
         foreach (var b in Buttons)
         {
             int radius = b.Button == Target.Play ? 20 : 16;
-            if (Math.Abs(x - b.X) <= radius && Math.Abs(y - b.Y) <= radius && Enabled(b.Button))
+            if (Math.Abs(x - b.X) <= radius && Math.Abs(y - b.Y) <= radius &&
+                (Enabled(b.Button) || forHover && IsRating(b.Button) && ratingTarget != null))
                 return b.Button;
         }
         return Target.None;
@@ -125,11 +127,12 @@ internal sealed partial class NativeLyricsFlyout
 
     protected override void OnMouseMove(float x, float y)
     {
+        pointerInside = true;
         x /= fit;
         y = y / fit - playerY;
         if (Scrolling) { DragScroll(y); return; }
         if (Dragging) { dragFraction = FractionAt(x); return; }
-        var hit = Hit(x, y, out int row);
+        var hit = Hit(x, y, out int row, forHover: true);
         if (choosing && focusedPlayer != row)
         {
             focusedPlayer = hit == Target.Player ? row : -1;
@@ -142,10 +145,21 @@ internal sealed partial class NativeLyricsFlyout
 
     protected override void OnMouseLeave()
     {
+        pointerInside = false;
         inputUntil = now + .3;
         thumbHover = false;
         focusedPlayer = -1;
         hover = Target.None;
+    }
+
+    // A skip can replace the controls under a stationary pointer. Reconcile
+    // hover with the current frame even when Windows coalesces mouse moves.
+    void RefreshHover()
+    {
+        if (!pointerInside || pressed != Target.None || !IsOpen ||
+            !NativeSurfaceInterop.GetCursorPos(out var cursor)) return;
+        var origin = FramePosition;
+        OnMouseMove((cursor.X - origin.X) / Scale, (cursor.Y - origin.Y) / Scale);
     }
 
     protected override void OnMouseDown(float x, float y)

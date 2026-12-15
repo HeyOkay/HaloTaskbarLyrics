@@ -49,9 +49,16 @@ internal sealed class Win32Loop : SynchronizationContext
                 DispatchMessageW(ref msg);
                 continue;
             }
-            // A timer may post its next frame while this one is presenting.
-            // Always return to USER between callbacks. Posted wakes otherwise
-            // outrank hardware input and can starve it indefinitely at 240 Hz.
+            // Posted wakes outrank hardware input. Drain a bounded burst
+            // BEFORE a frame or media continuation, so pointer changes can
+            // be painted in this frame even under a stream of completions.
+            for (int i=0; i<16 && !stopped && PeekMessageW(out msg,0,0,0,RemoveInput); i++)
+            {
+                if (msg.Id == 0x12) { stopped=true; break; }
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+            }
+            if (stopped) break;
             if (queue.TryDequeue(out var item))
             {
                 try { item.Callback(item.State); }
@@ -59,14 +66,6 @@ internal sealed class Win32Loop : SynchronizationContext
             }
             Interlocked.Exchange(ref pending,0);
             if (!queue.IsEmpty) Signal();
-            // Bound the input burst too, so continuous motion cannot starve
-            // painting. PeekMessage also dispatches pending sent messages.
-            for (int i=0; i<16 && !stopped && PeekMessageW(out msg,0,0,0,RemoveInput); i++)
-            {
-                if (msg.Id == 0x12) { stopped=true; break; }
-                TranslateMessage(ref msg);
-                DispatchMessageW(ref msg);
-            }
         }
         stopped = true;
         SetSynchronizationContext(null);

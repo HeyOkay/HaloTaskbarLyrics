@@ -213,21 +213,38 @@ public sealed class MediaWatcher
             var picked = Array.Find(tabs, t => t.Track.Tab == pin);
             if (picked != null) return Commit(picked, null);
         }
-        var s = await PickSessionAsync();
+        // SMTC's apparently cheap getters can cross process boundaries during
+        // a skip. Only publish a complete result back on the owning thread.
+        var request = new PollRequest(_mgr, _session, _pinned, pinnedSource, _lastSource, _lastTitle,
+            _sessionVersion, transition.Last?.Track.Identity, Manual);
+        var result = await Task.Run(() => ReadSessionAsync(request, tabs));
         if (selection != SelectionVersion) return null;
-        if ((_pinned == null || !_pinned.Equals(s)) && tabs.Length > 0 &&
+        _pinned = request.Pinned;
+        return Commit(result.Snapshot, result.Session);
+    }
+
+    sealed record PollRequest(GlobalSystemMediaTransportControlsSessionManager Manager, Session? Current,
+        Session? OriginalPin, string? PinnedSource, string? LastSource, string? LastTitle,
+        int Version, BrowserTabId? PreviousTab, bool Manual)
+    {
+        internal Session? Pinned = OriginalPin;
+    }
+
+    static async Task<(MediaSnapshot? Snapshot, Session? Session)> ReadSessionAsync(PollRequest request, MediaSnapshot[] tabs)
+    {
+        var s = await PickSessionAsync(request);
+        if ((request.Pinned == null || !request.Pinned.Equals(s)) && tabs.Length > 0 &&
             (s == null || s.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing))
         {
-            var previousTab = transition.Last?.Track.Identity;
+            var previousTab = request.PreviousTab;
             var active = Array.Find(tabs, t => t.Playing) ??
                 (previousTab != null ? Array.Find(tabs, t => t.Track.Tab == previousTab) : null);
-            if (active != null || s == null) return Commit(active ?? tabs[0], null);
+            if (active != null || s == null) return (active ?? tabs[0], null);
         }
-        if (s == null) return Commit(null, null);
+        if (s == null) return (null, null);
 
         var props = await s.TryGetMediaPropertiesAsync();
-        if (selection != SelectionVersion) return null;
-        if (props == null || string.IsNullOrWhiteSpace(props.Title)) return Commit(null, s);
+        if (props == null || string.IsNullOrWhiteSpace(props.Title)) return (null, s);
 
         var tl = s.GetTimelineProperties();
         var pb = s.GetPlaybackInfo();
@@ -251,7 +268,7 @@ public sealed class MediaWatcher
         var artist = string.IsNullOrWhiteSpace(props.Artist) ? props.AlbumArtist ?? "" : props.Artist;
         var track = new TrackInfo(artist.Trim(), props.Title.Trim(), props.AlbumTitle ?? "", dur, s.SourceAppUserModelId)
         {
-            SessionVersion = _sessionVersion + (s.Equals(_session) ? 0 : 1),
+            SessionVersion = request.Version + (s.Equals(request.Current) ? 0 : 1),
             Video = (props.PlaybackType ?? pb?.PlaybackType) == global::Windows.Media.MediaPlaybackType.Video
         };
         var c = pb?.Controls;
@@ -260,9 +277,9 @@ public sealed class MediaWatcher
             c.IsPreviousEnabled, c.IsNextEnabled, c.IsPlaybackPositionEnabled && hasTimeline,
             c.IsShuffleEnabled, c.IsRepeatEnabled, pb!.IsShuffleActive, pb.AutoRepeatMode);
         var snapshot = WithTabDetails(new MediaSnapshot(track, pos, playing, rate, hasTimeline) { Controls = controls }, tabs);
-        if (!Manual && !snapshot.Playing && Array.Find(tabs, t => t.Playing) is { } live)
-            return Commit(live, null);
-        return Commit(snapshot, s);
+        if (!request.Manual && !snapshot.Playing && Array.Find(tabs, t => t.Playing) is { } live)
+            return (live, null);
+        return (snapshot, s);
     }
 
     MediaSnapshot? Commit(MediaSnapshot? snapshot, Session? session)
@@ -354,24 +371,29 @@ public sealed class MediaWatcher
     /// </summary>
     public async Task<CoverImage?> GetCoverAsync(TrackInfo t)
     {
-        if (_sessionVersion != t.SessionVersion) return null;
-        byte[]? bytes = null;
-        if (t.Tab != null)
+        if (_sessionVersion != t.SessionVersion || t.Tab != null && activeTab != t.Tab) return null;
+        // Keep stream access and decoding together off the animation thread.
+        // Only the owner of the media session may update the cover history.
+        var manager = _mgr;
+        var session = _session;
+        var art = await Task.Run(async () =>
         {
-            if (activeTab != t.Tab || _mgr == null) return null;
-            foreach (var s in _mgr.GetSessions())
+            byte[]? data = null;
+            if (t.Tab != null)
             {
-                if (!Chrome(s.SourceAppUserModelId)) continue;
-                bytes = await ThumbnailAsync(s, t.Title, t.Artist);
-                if (bytes != null) break;
+                if (manager == null) return null;
+                foreach (var s in manager.GetSessions())
+                {
+                    if (!Chrome(s.SourceAppUserModelId)) continue;
+                    data = await ThumbnailAsync(s, t.Title, t.Artist);
+                    if (data != null) break;
+                }
             }
-        }
-        else if (_session?.SourceAppUserModelId == t.Source) bytes = await GetThumbnailAsync(t.Title);
-        if (bytes == null) return null;
-        // Image decoding must not block flyout animation on the UI thread.
-        // Keep ownership decisions on the caller's context after the await.
-        var art = await Task.Run(() => Inspect(bytes, t.Source));
+            else if (session?.SourceAppUserModelId == t.Source) data = await ThumbnailAsync(session, t.Title, null);
+            return data == null ? null : Inspect(data, t.Source);
+        });
         if (art == null || _sessionVersion != t.SessionVersion) return null;
+        var bytes = art.Bytes;
         var size = $"{art.Width}x{art.Height}";
         string who = $"\"{t.Artist}\" — \"{t.Title}\"";
         if (art.Look is not ulong h)
@@ -520,18 +542,18 @@ public sealed class MediaWatcher
         catch (Exception ex) { Diag.Write("Cover: " + ex.Message); return null; }
     }
 
-    async Task<GlobalSystemMediaTransportControlsSession?> PickSessionAsync()
+    static async Task<Session?> PickSessionAsync(PollRequest request)
     {
-        var sessions = _mgr!.GetSessions();
-        if (_pinned != null)
+        var sessions = request.Manager.GetSessions();
+        if (request.Pinned != null)
         {
-            if (sessions.Contains(_pinned)) return _pinned;
+            if (sessions.Contains(request.Pinned)) return request.Pinned;
             // Some desktop players recreate the session for every song. A
             // browser app ID alone can never identify a particular tab.
-            if (pinnedSource is { } source && !MediaPresentation.Browser(source))
+            if (request.PinnedSource is { } source && !MediaPresentation.Browser(source))
             {
                 var matching = sessions.Where(x => x.SourceAppUserModelId == source).Take(2).ToArray();
-                if (matching.Length == 1) return _pinned = matching[0];
+                if (matching.Length == 1) return request.Pinned = matching[0];
             }
         }
         static bool Playing(GlobalSystemMediaTransportControlsSession x) =>
@@ -542,11 +564,11 @@ public sealed class MediaWatcher
         //    и трек с текстом прыгал туда-обратно каждые несколько секунд.
         // 1) текущая сессия Windows, если играет; 2) прошлый источник, если играет;
         // 3) любая играющая; 4) прошлый источник на паузе; 5) текущая
-        var same = _session == null ? null : sessions.FirstOrDefault(x => x.Equals(_session));
+        var same = request.Current == null ? null : sessions.FirstOrDefault(x => x.Equals(request.Current));
         if (same != null && Playing(same)) return same;
-        var cur = _mgr.GetCurrentSession();
+        var cur = request.Manager.GetCurrentSession();
         if (cur != null && Playing(cur)) return cur;
-        var last = sessions.FirstOrDefault(x => x.SourceAppUserModelId == _lastSource && Playing(x));
+        var last = sessions.FirstOrDefault(x => x.SourceAppUserModelId == request.LastSource && Playing(x));
         if (last != null) return last;
         var any = sessions.FirstOrDefault(Playing);
         if (any != null) return any;
@@ -555,15 +577,15 @@ public sealed class MediaWatcher
         // браузера (Яндекс Музыка и ВКонтакте — обе «Chrome») бралась первая попавшаяся, и кнопка play
         // запускала музыку не там. Та же сессия — по ссылке, а если Windows её пересоздала — по названию трека
         if (same != null) return same;
-        var sameApp = sessions.Where(x => x.SourceAppUserModelId == _lastSource).ToList();
-        if (sameApp.Count > 1 && _lastTitle != null)
+        var sameApp = sessions.Where(x => x.SourceAppUserModelId == request.LastSource).ToList();
+        if (sameApp.Count > 1 && request.LastTitle != null)
         {
             foreach (var x in sameApp)
             {
                 try
                 {
                     var p = await x.TryGetMediaPropertiesAsync();
-                    if (string.Equals(p?.Title?.Trim(), _lastTitle, StringComparison.Ordinal)) return x;
+                    if (string.Equals(p?.Title?.Trim(), request.LastTitle, StringComparison.Ordinal)) return x;
                 }
                 catch { }
             }

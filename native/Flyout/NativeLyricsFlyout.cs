@@ -98,6 +98,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         tip?.Dispose();
         tip = null;
         ReleasePress();
+        pointerInside = false;
         hover = default;
         covers.Cancel();
         CancelVideo();
@@ -121,7 +122,11 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         artistLabel.Clear();
         chevron = default;
         sourceCaption = default;
-        ResetRatings();
+        // Keep the last rating and any in-flight verification across a
+        // quick close/reopen. UpdateRatings validates the song on entry.
+        pressedRating = null;
+        readRatingsAt = 0;
+        breakAt = double.NegativeInfinity;
         ClearPlayers();
         track = null;
         coverProgress = expansion = boxHeight = contentHeight = thumb = knob = lyricAlpha = 0;
@@ -211,6 +216,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         float target = showLyrics || expanded || expansion > 0 || holdUntil > now ? Box : 0;
         contentHeight = opening ? target : Ease(contentHeight, target, dt, .12f);
         boxHeight = PickerHeight(contentHeight);
+        RefreshHover();
         UpdateTip();
         // A paused song only needs the slow colour wash. Never reduce
         // cadence during a transition, scrub, hover or scroll return.

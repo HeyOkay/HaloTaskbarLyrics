@@ -97,9 +97,10 @@ Settings, cache and logs are stored in `%LOCALAPPDATA%\HaloTaskbarLyrics`.
 The desktop app shows a crossed-out heart on the left and a heart on the right in
 the flyout. The widget checks the title and artist before using the player's
 accessible rating buttons. Disliking a song in My Vibe may skip to the next track.
-Dimmed ratings indicate stale or missing controls. If the player is minimized,
-clicking either button briefly restores it without focus, checks the song,
-toggles the rating and minimizes the window unless you switched to it.
+You can click either rating while the song details are updating. If the player is minimized
+or completely covered, the widget briefly shows it without taking focus to verify the song
+and apply the rating. It then minimizes the player again or returns it behind the other
+windows unless you switched to it.
 If the buttons are missing, fully quit Yandex Music from the tray, restart it with
 `--force-renderer-accessibility`, open the player window and play a track.
 
