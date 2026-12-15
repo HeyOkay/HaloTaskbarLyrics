@@ -26,12 +26,12 @@ internal sealed partial class NativeWidget : IDisposable
     long _retry, _retryStart, _revealAt;
     RECT _bounds, _hitRect;
     float _scale, _ringX, _centerY, _textX, _textWidth;
-    int _column;
+    int _buttonSize, _buttonLeft;
     SKColor _sung, _dim;
     readonly MusicPulse music = new();
     double _press, _fade, _textAlpha = 1;
     WidgetHighlight _highlight;
-    readonly record struct PausedFrame(int X, int Y, int Width, int Height,
+    readonly record struct PausedFrame(int X, int Y, int Width, int Height, int ButtonLeft,
         double Hue, double Level, double Envelope, double Fade, double Press, double Text,
         TrackInfo? Track, List<LyricLine>? Lines, TimeSpan Position);
     PausedFrame? _lastPausedFrame;
@@ -206,6 +206,7 @@ internal sealed partial class NativeWidget : IDisposable
         if (horizontal)
         {
             h = tb.Height;
+            int button = WidgetHighlight.ButtonSize(h, (float)scale);
             var anchor = _settings.DockToFirstIcon ? _firstRect : _startRect;
             int? edge = _settings.DockToTray ? _trayLeft : IconsDock ? anchor?.Left : null;
             int slot = _settings.DockToTray ? _trayButton : anchor?.Width ?? 0;
@@ -216,8 +217,8 @@ internal sealed partial class NativeWidget : IDisposable
             int? manual = _settings.OffsetXDip is double dip ? tb.Left + (int)Math.Round(dip * scale) : null;
             var layout = _settings.DockToLeft
                 ? TaskbarLayout.MeasureLeft(tb.Left, _trayLeft is int tray && tray > tb.Left ? Math.Min(tray, tb.Right) : tb.Right,
-                    scale, _settings.Width, LayoutStart is { } start ? new(start.Left, start.Right) : null, _leftSlots)
-                : TaskbarLayout.Measure(tb.Left, tb.Right, scale, _settings.Width, edge, occupied, slot, manual, desiredX);
+                    scale, _settings.Width, LayoutStart is { } start ? new(start.Left, start.Right) : null, _leftSlots, button)
+                : TaskbarLayout.Measure(tb.Left, tb.Right, scale, _settings.Width, edge, occupied, Math.Max(slot, button), manual, desiredX);
             w = layout.Width;
             x = layout.X;
             if (_settings.DockToLeft) slot = Math.Min(w, TaskbarLayout.LeftSlot(scale));
@@ -237,13 +238,16 @@ internal sealed partial class NativeWidget : IDisposable
         if (w <= 0 || h <= 0) return null;
         _bounds = new RECT(x, y, x + w, y + h);
         _scale = (float)scale;
-        _column = Math.Min(w, column);
+        column = Math.Min(w, column);
         bool leading = _settings.DockToLeft;
         float trailing = docked ? 0 : 6 * _scale;
-        _ringX = leading ? _column * .5f : w - trailing - _column * .5f;
+        float anchorX = leading ? column * .5f : w - trailing - column * .5f;
+        _buttonSize = Math.Min(w, WidgetHighlight.ButtonSize(h, _scale));
+        _buttonLeft = Math.Clamp((int)MathF.Floor(anchorX - _buttonSize * .5f + .5f), 0, w - _buttonSize);
+        _ringX = _buttonLeft + _buttonSize * .5f;
         _centerY = h * .5f + (float)_settings.OffsetY * _scale;
-        _textX = leading ? _column : 10 * _scale;
-        _textWidth = leading ? w - _column - 10 * _scale : w - trailing - _column - 16 * _scale;
+        _textX = leading ? Math.Max(column, _buttonLeft + _buttonSize) : 10 * _scale;
+        _textWidth = leading ? w - _textX - 10 * _scale : Math.Min(w - trailing - column, _buttonLeft) - 16 * _scale;
         return x;
     }
 
@@ -257,12 +261,13 @@ internal sealed partial class NativeWidget : IDisposable
     void PositionHitSlot()
     {
         bool leading = _settings.DockToLeft;
-        int end = leading ? 0 : (int)Math.Round(_ringX + _column * .5f);
-        int width = _column;
+        int end = _buttonLeft + _buttonSize;
+        int width = _buttonSize;
         if (_lyrics.Showing && !_host.FlyoutOpen)
             width = Math.Max(width, (int)Math.Round((_bounds.Width - 10 * _scale -
                 (leading ? 0 : _bounds.Width - end)) / 2));
-        int left = _bounds.Left + Math.Max(0, end - width);
+        int left = _bounds.Left + (leading ? _buttonLeft : end - width);
+        width = Math.Min(width, _bounds.Right - left);
         int height = _bounds.Height;
         var hit = new RECT(left, _bounds.Top, left + width, _bounds.Bottom);
         if (_visible && _hitRect.Equals(hit)) return;
@@ -314,7 +319,7 @@ internal sealed partial class NativeWidget : IDisposable
         PausedFrame? frame = null;
         if (!playing && !_lyrics.Animating && !_dragging)
         {
-            frame = new PausedFrame(_bounds.Left, _bounds.Top, _bounds.Width, _bounds.Height,
+            frame = new PausedFrame(_bounds.Left, _bounds.Top, _bounds.Width, _bounds.Height, _buttonLeft,
                 _settings.Glow ? hueTime : 0, noteLevel, glow, _fade, _press, _textAlpha,
                 _host.ShowCaption ? _host.Track : null, _host.Snapshot?.HasTimeline == true ? _host.Lines : null, _host.Position + _host.TrackOffset);
             if (_visible && _lastPausedFrame == frame)
@@ -331,7 +336,7 @@ internal sealed partial class NativeWidget : IDisposable
         }
         var canvas = _surface.Canvas;
         canvas.Clear(SKColors.Transparent);
-        _surface.Highlight(_highlight, _ringX, _column, _scale, _host.Light);
+        _surface.Highlight(_highlight, _ringX, _buttonSize, _scale, _host.Light);
         _lyrics.Render(canvas, _textX, _textWidth, _centerY, _scale, seconds,
             glow, _textAlpha, _sung, _dim);
         // WPF rounded the 15 DIP square and its top-left independently.

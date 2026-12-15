@@ -302,6 +302,12 @@ internal static class LayoutChecks
         {
             int slot = (int)Math.Round(44 * scale);
             int leading = TaskbarLayout.LeftSlot(scale);
+            int button = WidgetHighlight.ButtonSize((int)(48 * scale), (float)scale);
+            Assert(button == (int)(40 * scale), "Standard taskbar button at current DPI");
+            var tight = TaskbarLayout.MeasureLeft(0, 2000, scale, 420, new(button - 1, button + slot), [], button);
+            Assert(tight.X == button + slot && tight.Width >= button, "Skip narrow gap for full ring button");
+            var only = TaskbarLayout.MeasureLeft(0, button + slot, scale, 420, new(button - 1, button + slot), [], button);
+            Assert(only.X == 0 && only.Width == button - 1, "Use a narrower slot only if the strip is full");
             var left = TaskbarLayout.MeasureLeft(0, 2000, scale, 420, new(900, 900 + slot), []);
             Assert(left.X == 0 && left.Width == (int)Math.Round(420 * scale) && left.Docked, "Former Start slot");
             foreach (int weather in new[] { slot, 3 * slot, 5 * slot })
@@ -466,6 +472,10 @@ internal static class LayoutChecks
                 int side = (int)(48 * scale), margin = (int)(4 * scale), mid = side / 2;
                 var frame = new uint[side * side];
                 highlight.Paint(frame, side, side, mid, (int)(44 * scale), scale, light, margin);
+                var ringFrame = new uint[frame.Length];
+                highlight.Paint(ringFrame, side, side, mid, WidgetHighlight.ButtonSize(side, scale), scale, light);
+                Assert(frame.AsSpan().SequenceEqual(ringFrame), "Ring and regular button pixel parity");
+                Assert(WidgetHighlight.ButtonSize(36, scale) <= 30, "Compact taskbar insets");
                 Assert(frame[mid * side + mid] >> 24 == hoverAlpha, "Highlight centre");
                 Assert(frame[margin * side + mid] >> 24 == (light ? 15 : 26), "Upper rim");
                 for (int i = 0; i < side; i++)

@@ -12,6 +12,14 @@ internal struct WidgetHighlight
     internal readonly bool Moving => Fill != target;
     internal readonly bool Visible => Active || Fill > 0;
 
+    static int Inset(int height, float scale) =>
+        Math.Min((int)Math.Round(4 * scale, MidpointRounding.AwayFromZero), height / 12);
+
+    // Explorer's regular button is 40 DIPs on a 48 DIP taskbar. The tray
+    // and manual positioning supply anchors, not the size of the button.
+    internal static int ButtonSize(int height, float scale) =>
+        Math.Min((int)MathF.Round(40 * scale), height - 2 * Inset(height, scale));
+
     internal bool Update(double now, bool over, bool pressed, bool light, bool? animate = null)
     {
         bool changed = Active != over;
@@ -55,7 +63,7 @@ internal struct WidgetHighlight
     {
         if (!Visible) return;
         int four = (int)Math.Round(4 * scale, MidpointRounding.AwayFromZero);
-        int inset = Math.Max(margin, Math.Min(four, height / 12));
+        int inset = Math.Max(margin, Inset(height, scale));
         int w = Math.Min(Math.Min(width, slot), height - 2 * inset);
         if (w < 2) return;
         int h = w;

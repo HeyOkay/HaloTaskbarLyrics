@@ -16,7 +16,7 @@ internal sealed partial class NativeWidget
     int _pressX, _initialX;
 
     internal bool ContainsRing(int x, int y) => _visible && _hitRect.Contains(x, y) &&
-        Math.Abs(x - Center.X) <= _column / 2f + 2 * _scale;
+        x >= _bounds.Left + _buttonLeft && x < _bounds.Left + _buttonLeft + _buttonSize;
 
     void HideTip()
     {

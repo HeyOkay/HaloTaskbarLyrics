@@ -8,10 +8,12 @@ internal readonly record struct TaskbarLayout(int X, int Width, bool Docked)
     internal static int LeftSlot(double scale) => (int)Math.Ceiling(55 * scale);
 
     internal static TaskbarLayout MeasureLeft(int left, int end, double scale, double widthDip,
-        Slot? start, ReadOnlySpan<Slot> controls)
+        Slot? start, ReadOnlySpan<Slot> controls, int buttonSize = 0)
     {
         int slot = LeftSlot(scale);
         int minimum = (int)Math.Ceiling(24 * scale);
+        int preferred = Math.Max(buttonSize, minimum);
+        TaskbarLayout fallback = default;
         int wanted = Math.Max(slot, (int)Math.Round(widthDip * scale));
         int x = left;
         // The live Start rectangle updates more often than the remaining sorted
@@ -28,9 +30,13 @@ internal readonly record struct TaskbarLayout(int X, int Width, bool Docked)
             else item = controls[i++];
             if (item.Right <= x || item.Right <= item.Left) continue;
             if (item.Left >= end) break;
-            if (item.Left - x >= minimum) return new(x, Math.Min(wanted, item.Left - x), true);
+            int gap = item.Left - x;
+            if (gap >= preferred) return new(x, Math.Min(wanted, gap), true);
+            if (gap >= minimum && gap > fallback.Width) fallback = new(x, gap, true);
             x = Math.Max(x, item.Right);
         }
+        // Prefer a complete button but never cover a neighbour to enlarge it.
+        if (fallback.Width > end - x && fallback.Width > 0) return fallback;
         // No space for lyrics on a full strip. Keep the ring reachable at the tray.
         if (end - x < minimum) return new(Math.Max(left, end - minimum), Math.Min(minimum, end - left), true);
         return new(x, Math.Min(wanted, end - x), true);
