@@ -164,7 +164,7 @@ internal static class CoverageChecks
                 var middle = LyricSweep.At(next + .5 * tail, duration, next, following);
                 if (LyricSweep.At(next, duration, next, following).Release != 0 ||
                     Math.Abs(middle.Release - .5f) > .0001 ||
-                    middle.Part(180, 90, 270).Release != middle.Release ||
+                    middle.Part(180, 90, 270, 1).Fade.Release != middle.Release ||
                     LyricSweep.At(next + tail + .001, duration, next, following).Start < 1)
                     throw new Exception("Previous lyric must release smoothly, including across tempo changes");
             }
@@ -184,8 +184,8 @@ internal static class CoverageChecks
         var wrapped = LyricSweep.At(5.3, 4);
         if (wrapped.Softness != .38f)
             throw new Exception("Incorrect fade softness");
-        Draw(wrapped.Part(0, 200, 400), 1, 200, 1);
-        Draw(wrapped.Part(200, 200, 400), 1, 200, 2);
+        Draw(wrapped.Part(0, 200, 400, 1).Fade, 1, 200, 1);
+        Draw(wrapped.Part(200, 200, 400, 1).Fade, 1, 200, 2);
         canvas.Flush();
         if (bitmap.GetPixel(10, 0).Green is < 140 or > 170 || bitmap.GetPixel(10, 3) != SKColors.White ||
             bitmap.GetPixel(205, 0) != SKColors.Red ||
@@ -193,7 +193,20 @@ internal static class CoverageChecks
             Math.Abs(bitmap.GetPixel(199, 1).Green - bitmap.GetPixel(0, 2).Green) > 6)
             throw new Exception($"Fade colors {bitmap.GetPixel(10, 0)}, {bitmap.GetPixel(205, 0)}, " +
                 $"{bitmap.GetPixel(399, 0)}. Wrap {bitmap.GetPixel(199, 1)} -> {bitmap.GetPixel(0, 2)}");
-        Console.WriteLine("OK flyout decay speed, fill overlap and wrapped fade continuity");
+        const float start = 281.2f, width = 91.222f, total = start + width;
+        var neutral = new LyricSweep(1, 0);
+        foreach (float progress in new[] { 0f, .5f, 1f })
+        {
+            var part = neutral.Part(start, width, total, progress);
+            if (part.Fade.Start < 1 || part.Progress != 1)
+                throw new Exception("Neutral wrapped text must never select an accent shader");
+        }
+        var active = default(LyricSweep);
+        if (active.Part(start, width, total, 1).Progress != 1 ||
+            active.Part(start, width, total, .5f).Progress != 0 ||
+            Math.Abs(active.Part(start, width, total, (start + width / 2) / total).Progress - .5f) > .00001)
+            throw new Exception("Wrapped lyric fill must remain continuous at fractional widths");
+        Console.WriteLine("OK flyout decay speed, fill overlap, wrapped fade continuity and neutral text");
     }
 
     static void CheckLyricEntrance()

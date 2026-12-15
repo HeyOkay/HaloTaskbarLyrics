@@ -43,8 +43,16 @@ internal readonly record struct LyricSweep(float End, float Softness, float Rele
         return new((float)(1.06 * distance), GradientWidth, release);
     }
 
-    internal LyricSweep Part(float start, float width, float total) =>
-        new((End * total - start) / width, Softness * total / width, Release);
+    internal (LyricSweep Fade, float Progress) Part(float start, float width, float total, float progress)
+    {
+        // Keep terminal states exact. With fractional glyph widths,
+        // (total - start) / width can round below 1 on the final wrap,
+        // which would re-enable the karaoke shader on a neutral row.
+        if (Start >= 1) return (this, 1);
+        float local = progress >= 1 ? 1 : Math.Clamp((progress * total - start) / width, 0, 1);
+        var fade = new LyricSweep((End * total - start) / width, Softness * total / width, Release);
+        return (fade, local);
+    }
 
     // Keep both transitions in one shader. Clipping a gradient stop at
     // a line break would prematurely turn the last letters neutral.

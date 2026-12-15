@@ -285,6 +285,7 @@ internal sealed partial class NativeLyricsFlyout
             canvas.Translate(Box / 2, y);
             canvas.Scale(size);
             float lineY = baseline - (row.Parts.Length - 1) * leading / 2;
+            var sweep = reading || i > playingLine ? new LyricSweep(1, 0) : row.Fade;
             foreach (var part in row.Parts)
             {
                 if (y + (lineY - baseline) * size < -leading || y + (lineY - baseline) * size > boxHeight + leading)
@@ -292,9 +293,7 @@ internal sealed partial class NativeLyricsFlyout
                     lineY += leading;
                     continue;
                 }
-                float progress = reading ? 1 : Unit((row.Progress * row.Width - part.Start) / Math.Max(1, part.Width));
-                var fade = reading || i > playingLine ? new LyricSweep(1, 0)
-                    : row.Fade.Part(part.Start, Math.Max(1, part.Width), row.Width);
+                var (fade, progress) = sweep.Part(part.Start, Math.Max(1, part.Width), row.Width, row.Progress);
                 DrawPart(canvas, part, lineY, current, age, progress, fade, reading ? .88f : row.Opacity, blur, row);
                 lineY += leading;
             }
