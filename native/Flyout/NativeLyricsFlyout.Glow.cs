@@ -48,7 +48,7 @@ internal sealed partial class NativeLyricsFlyout
         glow.Draw(canvas, 0, 0, density, inset, part.Width * density, palette,
             fill, glowSeconds, glowLevel, opacity * SungGlow.Opacity,
             fresh, LyricGlow.Trail(TextSize * density), row.Width * density, part.Start * density,
-            fade.Start, fade.Softness);
+            fade.Start, fade.Softness, noteFocus);
         canvas.Restore();
     }
 

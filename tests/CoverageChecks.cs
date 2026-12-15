@@ -138,6 +138,10 @@ internal static class CoverageChecks
 
     static void CheckLyricSweep()
     {
+        foreach (var marker in new[] { "♪", "♩ ♬", "♫", "🎵️ 🎶" })
+            if (!LyricSweep.IsNote(marker)) throw new Exception("Missed instrumental cue " + marker);
+        foreach (var phrase in new[] { "", " ", "♪ la", "la ♪", "💚", "♪ 💚" })
+            if (LyricSweep.IsNote(phrase)) throw new Exception("Unexpected instrumental cue " + phrase);
         var colors = new SKColor[4];
         var stops = new float[4];
         using var bitmap = new SKBitmap(400, 4);
@@ -147,10 +151,10 @@ internal static class CoverageChecks
         {
             var sweep = LyricSweep.At(.8 * duration, duration);
             var later = LyricSweep.At(.9 * duration, duration);
-            if (Math.Abs(sweep.End - 1.06 * .28) > .00001 ||
+            if (Math.Abs(sweep.End - 1.06 * .12) > .00001 ||
                 Math.Abs(later.End - sweep.End - .106) > .00001 ||
-                LyricSweep.At(.51 * duration, duration).End != 0 ||
-                LyricSweep.At(.53 * duration, duration).End <= 0 ||
+                LyricSweep.At(.67 * duration, duration).End != 0 ||
+                LyricSweep.At(.69 * duration, duration).End <= 0 ||
                 LyricSweep.At(2 * duration, duration).Start < 1)
                 throw new Exception("Fade must follow the same fraction and speed as the fill at every tempo");
             double next = 1.1 * duration;
@@ -176,13 +180,15 @@ internal static class CoverageChecks
             paint.Shader = null;
         }
         Draw(LyricSweep.At(7.36, 8), .92f, 400, 0);
-        var wrapped = LyricSweep.At(4.65, 4);
+        Draw(LyricSweep.At(9.6, 8), 1, 400, 3);
+        var wrapped = LyricSweep.At(5.3, 4);
         if (wrapped.Softness != .38f)
             throw new Exception("Incorrect fade softness");
         Draw(wrapped.Part(0, 200, 400), 1, 200, 1);
         Draw(wrapped.Part(200, 200, 400), 1, 200, 2);
         canvas.Flush();
-        if (bitmap.GetPixel(10, 0) != SKColors.White || bitmap.GetPixel(205, 0) != SKColors.Red ||
+        if (bitmap.GetPixel(10, 0).Green is < 140 or > 170 || bitmap.GetPixel(10, 3) != SKColors.White ||
+            bitmap.GetPixel(205, 0) != SKColors.Red ||
             bitmap.GetPixel(399, 0) != SKColors.Blue ||
             Math.Abs(bitmap.GetPixel(199, 1).Green - bitmap.GetPixel(0, 2).Green) > 6)
             throw new Exception($"Fade colors {bitmap.GetPixel(10, 0)}, {bitmap.GetPixel(205, 0)}, " +

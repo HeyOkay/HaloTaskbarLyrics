@@ -1,3 +1,4 @@
+using System.Text;
 using SkiaSharp;
 
 namespace TaskbarLyrics;
@@ -8,9 +9,24 @@ internal readonly record struct LyricSweep(float End, float Softness, float Rele
 {
     // Measure both edges in units of one complete lyric. The fill clock
     // already accounts for the text length and the available cue interval.
-    const double HoldFraction = .52;
+    const double HoldFraction = .68;
     const float GradientWidth = .38f;
     internal float Start => End - Softness;
+
+    // Only displayed note cues get sustained haze. A long gap after a
+    // sung phrase, a note within a lyric or an unrelated emoji does not.
+    internal static bool IsNote(string text)
+    {
+        bool found = false;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune) || rune.Value is 0xFE0E or 0xFE0F) continue;
+            if (rune.Value is not ('♪' or '♫' or '♬' or '♩' or 0x1F3B5 or 0x1F3B6)) return false;
+            found = true;
+        }
+        return found;
+    }
+
     internal static LyricSweep At(double elapsed, double duration,
         double next = double.PositiveInfinity, double nextDuration = double.PositiveInfinity)
     {

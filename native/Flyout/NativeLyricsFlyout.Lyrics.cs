@@ -8,8 +8,9 @@ internal sealed partial class NativeLyricsFlyout
 {
     const float TextSize = 21, NormalScale = 18f / TextSize, TextWidth = 332, Step = 46;
     readonly record struct Part(string Text, float Start, float Width, int Letters);
-    sealed class Row(float top, float height, float width, Part[] parts)
+    sealed class Row(float top, float height, float width, Part[] parts, bool isNote)
     {
+        internal readonly bool IsNote = isNote;
         internal readonly Part[] Parts = parts;
         internal readonly LyricEntrance Entrance = new(Math.Max(1, parts.Max(p => p.Width)),
             Math.Max(1, parts.Max(p => p.Letters)), parts.Length > 1);
@@ -27,7 +28,7 @@ internal sealed partial class NativeLyricsFlyout
     (string? Name, bool Bold) font;
     float leading, baseline, lyricAlpha, listY = float.NaN, followY, thumb, thumbGrab, fill;
     LyricScroll scroll;
-    float fresh;
+    float fresh, noteFocus = -1;
     float? wheelTarget;
     bool thumbHover;
     int playingLine = -1;
@@ -85,6 +86,7 @@ internal sealed partial class NativeLyricsFlyout
         foreach (var line in lines)
         {
             string text = string.IsNullOrWhiteSpace(line.Text) ? "♪" : line.Text.Trim();
+            bool isNote = !reading && LyricSweep.IsNote(text);
             List<Part> parts = [];
             float width = 0;
             while (text.Length > 0)
@@ -103,7 +105,7 @@ internal sealed partial class NativeLyricsFlyout
                 text = text[end..].TrimStart();
             }
             float height = Math.Max(Step, leading * parts.Count + 10);
-            rows.Add(new Row(top, height, width, [.. parts]));
+            rows.Add(new Row(top, height, width, [.. parts], isNote));
             top += height;
         }
         if (rows.Count > 0)
@@ -162,7 +164,15 @@ internal sealed partial class NativeLyricsFlyout
             lineChanged = first ? double.NegativeInfinity : now;
             if (index >= 0) rows[index].Opacity = Math.Max(.78f, rows[index].Opacity);
         }
-        if (index >= 0)
+        noteFocus = -1;
+        if (index >= 0 && rows[index].IsNote)
+        {
+            // The marker spans the entire cue, including time beyond the
+            // estimated singing duration. Keep its phase across reopen/seek.
+            fill = fresh = 1;
+            noteFocus = LyricGlow.CaptionFocus((pos - lines![index].Time).TotalSeconds);
+        }
+        else if (index >= 0)
         {
             fill = seekLine >= 0 ? 0 : (float)host.LineFill(index, pos);
             double afterEnd = (pos - host.LineEndAt(index)).TotalSeconds;
@@ -181,7 +191,12 @@ internal sealed partial class NativeLyricsFlyout
         for (int i = RowAt(-listY - Box); i < rows.Count && rows[i].Center < 2 * Box - listY; i++)
         {
             var row = rows[i];
-            if (i <= index && seekLine < 0)
+            if (row.IsNote)
+            {
+                row.Progress = 1;
+                row.Fade = i == index ? default : new(1, 0);
+            }
+            else if (i <= index && seekLine < 0)
             {
                 var start = lines![i].Time;
                 var elapsed = (pos - start).TotalSeconds;

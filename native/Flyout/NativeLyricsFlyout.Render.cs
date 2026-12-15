@@ -34,7 +34,7 @@ internal sealed partial class NativeLyricsFlyout
         float x = -part.Width / 2;
         float duration = host.Prefs.LetterFx ? .56f : .42f;
         float glow = current && host.Prefs.Glow && fade.Start < 1
-            ? (float)LyricGlow.FadeIn(age) * opacity : 0;
+            ? (row.IsNote ? 1 : (float)LyricGlow.FadeIn(age)) * opacity : 0;
         if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, glow, fade);
         var color = host.Prefs.AccentSung ? Mix(sung, foreground, fade.Release) : foreground;
         using var fillShader = fade.End > 0 && fade.Start < 1 && host.Prefs.AccentSung
@@ -43,7 +43,7 @@ internal sealed partial class NativeLyricsFlyout
         ink.Shader = fillShader;
         ink.Color = Alpha(fillShader != null ? SKColors.White : fade.Start >= 1 ? foreground : color, opacity);
         ink.MaskFilter = Blur(blur);
-        if (current && age < 1.2f && (host.Prefs.LetterFx || age < duration + .2f))
+        if (current && !row.IsNote && age < 1.2f && (host.Prefs.LetterFx || age < duration + .2f))
             AnimatePart(canvas, part, x, y, age, duration, blur, row, fillShader);
         else smoothInk.Draw(canvas, part.Text, lyricsFace, TextSize, x, y, ink,
             Scale * fit * (current ? 1 : NormalScale));
