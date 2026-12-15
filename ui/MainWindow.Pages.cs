@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using TaskbarLyrics.Preferences.Controls;
 
@@ -323,15 +324,40 @@ public sealed partial class MainWindow
         };
         // The overlay may acknowledge a choice just before or after its popup closes.
         box.DropDownClosed += (_, _) => { if (box.IsLoaded && !awaitingSelection) RefreshBindings(); };
-        Card(L.S(key), icon, box);
+        int firstApp = Array.IndexOf(choices, "dockFirstIcon");
+        Card(L.S(key), icon, box, detail: firstApp >= 0 ? FirstAppNote(box, firstApp) : null);
     }
 
-    void Card(string title, string icon, FrameworkElement control, string? description = null)
+    TextBlock FirstAppNote(ComboBox box, int index)
+    {
+        const string mod = "Start button always on the left";
+        string prefix = Local("Requires the Windhawk mod “", "Требуется мод Windhawk «");
+        string suffix = Local("”", "»");
+        string hint = prefix + mod + suffix;
+        var note = Text("", 12, true);
+        note.Inlines.Add(new Run { Text = prefix });
+        note.Inlines.Add(new Run { Text = mod, FontWeight = FontWeights.SemiBold });
+        note.Inlines.Add(new Run { Text = suffix });
+        bindings.Add(() =>
+        {
+            bool selected = state.Items["dockFirstIcon"].Checked;
+            note.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetHelpText(box, selected ? hint : "");
+        });
+        box.DropDownOpened += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (box.IsDropDownOpen && box.ContainerFromIndex(index) is ComboBoxItem item)
+                SetControlToolTip(item, hint);
+        });
+        return note;
+    }
+
+    void Card(string title, string icon, FrameworkElement control, string? description = null, TextBlock? detail = null)
     {
         AutomationProperties.SetName(control, title);
         SetActionToolTips(control, title, description ?? "");
         var row = new CardView(this, LucideIcon(icon), Text(title),
-            string.IsNullOrEmpty(description) ? null : Text(description, 12, true), control);
+            detail ?? (string.IsNullOrEmpty(description) ? null : Text(description, 12, true)), control);
         cards.Add(row);
         page.Children.Add(row);
     }
