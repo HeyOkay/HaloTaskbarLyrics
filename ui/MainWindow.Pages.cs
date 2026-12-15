@@ -310,6 +310,9 @@ public sealed partial class MainWindow
         bindings.Add(() =>
         {
             awaitingSelection = false;
+#if NATIVE_LYRICS_UI
+            if (key == "align") box.IsEnabled = state.Items["dockManual"].Checked;
+#endif
             if (!box.IsDropDownOpen) box.SelectedIndex = Array.FindIndex(choices, id => state.Items[id].Checked);
         });
         box.SelectionChanged += (_, _) =>

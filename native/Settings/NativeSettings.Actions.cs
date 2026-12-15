@@ -55,13 +55,14 @@ internal sealed partial class NativeSettings
             Add("dockFirstIcon", s.DockToFirstIcon);
         }
         Add("dockTray", s.DockToTray);
-        Add("dockManual", !s.DockToLeft && !s.DockToTray && !s.DockToIcons && !s.DockToFirstIcon);
+        Add("dockManual", s.ManualPosition);
         Add("lock", s.Locked);
         Add("width", value: s.Width.ToString("0", L.Culture));
         Add("offsetY", value: (-s.OffsetY).ToString("+0;-0;0", L.Culture));
-        Add("alignLeft", s.Align == "left");
-        Add("alignCenter", s.Align is not ("left" or "right"));
-        Add("alignRight", s.Align == "right");
+        var alignment = s.TextAlignment;
+        Add("alignLeft", alignment == "left");
+        Add("alignCenter", alignment is not ("left" or "right"));
+        Add("alignRight", alignment == "right");
         Add("reload");
         Add("openLrc");
         Add("extraLyrics", s.ExtraLyrics);
@@ -127,6 +128,7 @@ internal sealed partial class NativeSettings
             case "lock" when request.Desired is bool locked: s.Locked = locked; break;
             case "width": s.Width = Math.Clamp(s.Width + request.Step * 20, 160, 1400); break;
             case "offsetY": s.OffsetY = Math.Clamp(s.OffsetY - request.Step, -20, 20); break;
+            case "alignLeft" or "alignCenter" or "alignRight" when !s.ManualPosition: return;
             case "alignLeft": s.Align = "left"; break;
             case "alignCenter": s.Align = "center"; break;
             case "alignRight": s.Align = "right"; break;
@@ -162,7 +164,7 @@ internal sealed partial class NativeSettings
         string position = bar is { } r ? $"{r.Left},{r.Top}-{r.Right},{r.Bottom}" : "not found";
         string dock = s.DockToTray ? "tray" : s.DockToIcons ? "icons" :
             s.DockToFirstIcon ? "first icon" : s.DockToLeft ? "left" : "manual";
-        Diag.Write($"State: taskbar {position}, dock {dock}, locked {s.Locked}, align {s.Align}, width {s.Width}, " +
+        Diag.Write($"State: taskbar {position}, dock {dock}, locked {s.Locked}, align {s.TextAlignment}, width {s.Width}, " +
             $"font \"{s.FontFamily}\" {s.FontSize}{(s.Bold ? " bold" : "")}, offsetY {s.OffsetY}, " +
             $"theme {s.Theme}, taskbar light {host.Light}, visualizer {s.Visualizer}");
         if (host.Track is { } t)

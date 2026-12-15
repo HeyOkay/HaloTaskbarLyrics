@@ -16,6 +16,22 @@ internal static class WindowStateChecks
             """{"DockToTray":true,"Align":"right","Language":"ru","StartButton":false}""");
         if (old is not { DockToTray:true, DockToLeft:false, Align:"right", Language:"ru", StartButton:false })
             throw new Exception("Existing profile overwritten");
+        foreach (string manual in new[] { "left", "center", "right" })
+        {
+            var profile = new TaskbarLyrics.Settings { Align = manual };
+            foreach (string mode in new[] { "tray", "left", "icons", "first", "manual" })
+            {
+                profile.DockToTray = mode == "tray";
+                profile.DockToLeft = mode == "left";
+                profile.DockToIcons = mode == "icons";
+                profile.DockToFirstIcon = mode == "first";
+                string expected = mode switch { "left" => "left", "manual" => manual, _ => "right" };
+                if (profile.TextAlignment != expected || profile.ManualPosition != (mode == "manual") ||
+                    profile.Align != manual)
+                    throw new Exception($"Incorrect alignment in {mode} with manual preference {manual}");
+            }
+        }
+        Console.WriteLine("OK automatic alignment for all four docks and preserved manual alignment");
         if (new SettingsWindowState() is not { Width:790.4, Height:684.8, RailExpanded:false,
             Maximized:false, X:null, Y:null }) throw new Exception("New Settings window layout");
         Console.WriteLine("OK new profile preset and legacy settings");

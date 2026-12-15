@@ -35,8 +35,12 @@ public sealed class Settings
     public bool StartButton { get; set; }
     /// <summary>Scale and brighten the custom Start glyph with the existing audio level.</summary>
     public bool StartButtonReactsToSound { get; set; } = true;
-    /// <summary>Text alignment: "left", "center" or "right".</summary>
+    /// <summary>Remember the user's text alignment for manual positioning.</summary>
     public string Align { get; set; } = "right";
+    [JsonIgnore]
+    internal bool ManualPosition => !DockToLeft && !DockToTray && !DockToIcons && !DockToFirstIcon;
+    [JsonIgnore]
+    internal string TextAlignment => ManualPosition ? Align : DockToLeft ? "left" : "right";
     /// <summary>Vertical shift of the text inside the taskbar, DIP (negative — up).</summary>
     public double OffsetY { get; set; }
     /// <summary>Насколько раньше показывать следующую строку, мс.</summary>

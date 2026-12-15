@@ -168,7 +168,7 @@ internal sealed partial class LyricRenderer(NativeHost host, SungGlow palette) :
                 }
             }
             if (line.Mask is not { } mask) return;
-            float anchor = prefs.Align switch { "left" => 0, "right" => 1, _ => .5f };
+            float anchor = prefs.TextAlignment switch { "left" => 0, "right" => 1, _ => .5f };
             float x = MathF.Round(left + (available - mask.Width) * anchor);
             float y = MathF.Round(centerY);
             bool letters = !line.Caption && prefs.LetterFx;
