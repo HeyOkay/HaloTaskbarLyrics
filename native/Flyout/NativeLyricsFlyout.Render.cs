@@ -120,7 +120,7 @@ internal sealed partial class NativeLyricsFlyout
     }
 
     void Label(SKCanvas canvas, string text, SKTypeface face, float size, float x, float y,
-        SKColor color, bool centered = false, bool glow = false)
+        SKColor color, bool centered = false, bool glow = false, float glowStrength = 1)
     {
         if (text.Length == 0) return;
         if (centered) x -= Measure(text, face, size) / 2;
@@ -131,7 +131,7 @@ internal sealed partial class NativeLyricsFlyout
             var mask = iconGlow.Begin(canvas, SKRect.Create(x - size, y - size * 1.5f,
                 Measure(text, face, size) + 2 * size, 2.5f * size));
             NativeSurfaceText.DrawBlob(mask, text, face, size, x, y, glowMask);
-            iconGlow.Shadow(canvas, color, pulse.Opacity * .55 * GlyphGlow.HaloOpacity(level, .8), pulse.Radius);
+            iconGlow.Shadow(canvas, color, glowStrength * pulse.Opacity * .55 * GlyphGlow.HaloOpacity(level, .8), pulse.Radius);
         }
         ink.Color = color;
         smoothInk.Draw(canvas, text, face, size, x, y, ink, Scale * fit);
@@ -185,50 +185,59 @@ internal sealed partial class NativeLyricsFlyout
         artistLabel.Set(artist, new(left, 12, sourceLeft - left - 12, Measure(artist, textFace, 12)), now);
     }
 
-    SKPath? dislikeGap;
     SKPath? heartHalf;
-    readonly SKPaint slashInk = new()
-    {
-        IsAntialias = true, Style = SKPaintStyle.Stroke,
-        StrokeCap = SKStrokeCap.Round, StrokeWidth = 1.1f
-    };
+    readonly SKPath dislikeOutline = DislikeIcon(false), dislikeFilled = DislikeIcon(true);
 
-    // Both controls share the same supersampled heart. Cut a transparent
-    // diagonal through both states so the slash stays legible when filled.
-    void DrawRating(SKCanvas canvas, bool negative, bool over)
+    static SKPath DislikeIcon(bool filled)
     {
-        if (!negative && like.Selected == false && now - breakAt < HeartBreak.Duration)
-        {
-            DrawBrokenHeart(canvas, HeartBreak.At(now - breakAt), over);
-            return;
-        }
-        float fill = Smooth(negative ? dislike.Fill : like.Fill);
-        canvas.Scale(1 + .09f * MathF.Sin(fill * MathF.PI));
-        var color = over ? accent : Mix(foreground, accent, fill);
-        if (negative)
-        {
-            if (dislikeGap == null)
-            {
-                using var gap = new SKPathBuilder();
-                gap.MoveTo(-10, -8);
-                gap.LineTo(-8, -10);
-                gap.LineTo(10, 8);
-                gap.LineTo(8, 10);
-                gap.Close();
-                dislikeGap = gap.Detach();
-            }
-            canvas.Save();
-            canvas.ClipPath(dislikeGap, SKClipOperation.Difference, true);
-        }
-        if (fill < 1) Label(canvas, "\uEB51", icons, 16, 0, 0, color, true, over);
-        if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill), true, true);
-        if (!negative) return;
-        canvas.Restore();
-        slashInk.Color = color;
-        canvas.DrawLine(-6.9f, -6.9f, 6.9f, 6.9f, slashInk);
+        // Even-odd geometry keeps the minus clear against the live backdrop
+        // in the selected state, without painting a background-coloured bar.
+        using var path = new SKPathBuilder { FillType = SKPathFillType.EvenOdd };
+        path.AddCircle(0, 0, 7.65f);
+        if (!filled) path.AddCircle(0, 0, 6.55f);
+        float half = filled ? .85f : .65f;
+        path.AddRoundRect(new SKRect(-3.85f, -half, 3.85f, half), half, half);
+        return path.Detach();
     }
 
-    void DrawBrokenHeart(SKCanvas canvas, HeartBreak frame, bool over)
+    void DrawRating(SKCanvas canvas, bool negative, float hot)
+    {
+        float fill = Smooth(negative ? dislike.Fill : like.Fill);
+        float focus = Math.Max(hot, fill);
+        var color = Alpha(Mix(foreground, accent, focus), .68f + .32f * focus);
+        if (!negative && like.Selected == false && now - breakAt < HeartBreak.Duration)
+        {
+            DrawBrokenHeart(canvas, HeartBreak.At(now - breakAt), hot, color);
+            return;
+        }
+        canvas.Scale((.875f + .125f * focus) * (1 + .09f * MathF.Sin(fill * MathF.PI)));
+        if (!negative)
+        {
+            if (fill < 1) Label(canvas, "\uEB51", icons, 16, 0, 0, color, true, hot > 0, hot);
+            if (fill > 0) Label(canvas, "\uEB52", icons, 16, 0, 0, Alpha(accent, fill), true, true);
+            return;
+        }
+
+        if (focus > 0 && host.Prefs.Glow)
+        {
+            var pulse = GlyphGlow.At(level, true, beat);
+            var mask = iconGlow.Begin(canvas, new SKRect(-9, -9, 9, 9));
+            mask.DrawPath(dislikeOutline, glowMask);
+            iconGlow.Shadow(canvas, accent, focus * pulse.Opacity * .55 * GlyphGlow.HaloOpacity(level, .8), pulse.Radius);
+        }
+        if (fill < 1)
+        {
+            ink.Color = Alpha(color, 1 - fill);
+            canvas.DrawPath(dislikeOutline, ink);
+        }
+        if (fill > 0)
+        {
+            ink.Color = Alpha(accent, fill);
+            canvas.DrawPath(dislikeFilled, ink);
+        }
+    }
+
+    void DrawBrokenHeart(SKCanvas canvas, HeartBreak frame, float hot, SKColor color)
     {
         if (heartHalf == null)
         {
@@ -245,7 +254,12 @@ internal sealed partial class NativeLyricsFlyout
             heartHalf = half.Detach();
         }
         if (frame.Outline > 0)
-            Label(canvas, "\uEB51", icons, 16, 0, 0, Alpha(over ? accent : foreground, frame.Outline), true, over);
+        {
+            canvas.Save();
+            canvas.Scale(.875f + .125f * hot);
+            Label(canvas, "\uEB51", icons, 16, 0, 0, Alpha(color, frame.Outline), true, hot > 0, hot);
+            canvas.Restore();
+        }
         for (int side = -1; side <= 1; side += 2)
         {
             canvas.Save();
@@ -308,6 +322,12 @@ internal sealed partial class NativeLyricsFlyout
                 b.Button == Target.Dislike && dislike.Selected == null) continue;
             if (!enabled && b.Button is Target.Shuffle or Target.Repeat) continue;
             bool over = b.Button == hover;
+            float highlight = b.Button switch
+            {
+                Target.Like => Smooth(like.Hover),
+                Target.Dislike => Smooth(dislike.Hover),
+                _ => over ? 1 : 0
+            };
             float press = pressScale[(int)b.Button];
             string glyph = b.Button switch
             {
@@ -328,13 +348,13 @@ internal sealed partial class NativeLyricsFlyout
                 float size = 32 * (1 + .08f * level + (over ? .04f : 0));
                 DrawAccent(canvas, -size / 2, 0, size, GlyphGlow.Stroke, over, alpha, ring: true);
             }
-            else if (over)
+            else if (highlight > 0)
             {
-                ink.Color = Light ? SKColors.Black.WithAlpha(pressed == b.Button ? (byte)31 : (byte)18)
-                    : SKColors.White.WithAlpha(pressed == b.Button ? (byte)38 : (byte)20);
+                ink.Color = Alpha(Light ? SKColors.Black.WithAlpha(pressed == b.Button ? (byte)31 : (byte)18)
+                    : SKColors.White.WithAlpha(pressed == b.Button ? (byte)38 : (byte)20), highlight);
                 canvas.DrawRoundRect(SKRect.Create(-16, -16, 32, 32), 6, 6, ink);
             }
-            if (IsRating(b.Button)) DrawRating(canvas, b.Button == Target.Dislike, over);
+            if (IsRating(b.Button)) DrawRating(canvas, b.Button == Target.Dislike, highlight);
             else Label(canvas, glyph, icons, b.Button == Target.Play ? 13 : 16,
                 b.Button == Target.Play && !Playing ? 1 : 0, 0, Alpha(color, alpha), true, illuminated);
             if (active)

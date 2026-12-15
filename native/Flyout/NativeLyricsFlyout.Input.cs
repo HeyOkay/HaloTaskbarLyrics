@@ -12,7 +12,7 @@ internal sealed partial class NativeLyricsFlyout
     [
         (Target.Share, 352, 34), (Target.Shuffle, 107, 110), (Target.Previous, 145, 110),
         (Target.Play, 190, 110), (Target.Next, 235, 110), (Target.Repeat, 273, 110),
-        (Target.Like, 311, 110), (Target.Dislike, 69, 110)
+        (Target.Like, 325, 110), (Target.Dislike, 55, 110)
     ];
     const float BarLeft = 54, BarWidth = 272;
     float BarY = 74;
@@ -31,7 +31,7 @@ internal sealed partial class NativeLyricsFlyout
             float left = origin + (i-1)*column + (i>3 ? middle-column : 0);
             if (IsRating(Buttons[i].Button))
             {
-                float distance = (Controls.CanShuffle || Controls.CanRepeat ? 2 : 1) * column;
+                float distance = (Controls.CanShuffle || Controls.CanRepeat ? 2 : 1) * column + Px(14);
                 float right = Buttons[4].X + distance / scale;
                 Buttons[i] = (Buttons[i].Button, Buttons[i].Button == Target.Like ? right : 2 * Buttons[3].X - right, y);
                 continue;

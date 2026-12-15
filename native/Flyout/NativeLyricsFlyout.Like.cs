@@ -17,12 +17,13 @@ internal sealed partial class NativeLyricsFlyout
     struct RatingVisual
     {
         internal bool? Selected;
-        internal float Fill;
+        internal float Fill, Hover;
 
-        internal void Update(bool? value, float dt)
+        internal void Update(bool? value, bool over, float dt)
         {
             Selected = value ?? Selected ?? false;
             Fill = Unit(Fill + (Selected == true ? 1 : -1) * dt / .22);
+            Hover = Unit(Hover + (over ? 1 : -1) * dt / .16);
         }
     }
 
@@ -60,8 +61,8 @@ internal sealed partial class NativeLyricsFlyout
 
         // A minimized window means "unknown", not "unselected". Keep the
         // latest state until this track changes or a fresh reading replaces it.
-        like.Update(desktopRatings?.Like, dt);
-        dislike.Update(desktopRatings?.Dislike, dt);
+        like.Update(desktopRatings?.Like, hover == Target.Like, dt);
+        dislike.Update(desktopRatings?.Dislike, hover == Target.Dislike, dt);
     }
 
     async void ReadRatings(TrackInfo song, int generation)

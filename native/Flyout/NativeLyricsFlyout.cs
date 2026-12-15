@@ -125,6 +125,7 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         // Keep the last rating and any in-flight verification across a
         // quick close/reopen. UpdateRatings validates the song on entry.
         pressedRating = null;
+        like.Hover = dislike.Hover = 0;
         readRatingsAt = 0;
         breakAt = double.NegativeInfinity;
         ClearPlayers();
@@ -154,9 +155,9 @@ internal sealed partial class NativeLyricsFlyout : NativeSkiaSurface
         titleFace.Dispose();
         icons.Dispose();
         arrowPath?.Dispose();
-        dislikeGap?.Dispose();
+        dislikeOutline.Dispose();
+        dislikeFilled.Dispose();
         heartHalf?.Dispose();
-        slashInk.Dispose();
         ink.Dispose();
         smoothInk.Dispose();
         outline.Dispose();
