@@ -4,24 +4,31 @@ namespace TaskbarLyrics;
 
 // Both edges use playback time and the width of the whole lyric, even
 // when the text wraps or the previous row is already moving up.
-internal readonly record struct LyricSweep(float End, float Softness)
+internal readonly record struct LyricSweep(float End, float Softness, float Release = 0)
 {
-    // Measure the full lyric in layout units at the card's nominal font
-    // size. Neither the DPI nor the current zoom of a row changes its lag.
-    internal static double Delay(float width) =>
-        2.1 + .55 * Math.Clamp((260 - width) / 200d, -1, 1);
+    // Measure both edges in units of one complete lyric. The fill clock
+    // already accounts for the text length and the available cue interval.
+    const double HoldFraction = .52;
+    const float GradientWidth = .38f;
     internal float Start => End - Softness;
-    internal static LyricSweep At(double elapsed, double duration, float width)
+    internal static LyricSweep At(double elapsed, double duration,
+        double next = double.PositiveInfinity, double nextDuration = double.PositiveInfinity)
     {
         if (duration <= 0) return elapsed >= 0 ? new(1, 0) : default;
-        double delay = Delay(width);
-        if (elapsed <= delay) return default;
-        float soft = (float)Math.Min(.7, 1.45 / duration);
-        return new((float)(1.06 * (elapsed - delay) / duration), soft);
+        // Keep the trailing gradient at the same speed as the fill. As
+        // the next phrase starts, gently release any remaining accent.
+        // Playback time also makes seeking, pausing and reopening deterministic.
+        double tail = Math.Min(duration * .45, nextDuration * .36);
+        float u = elapsed < next ? 0 : tail <= 0 ? 1 : (float)Math.Min((elapsed - next) / tail, 1);
+        if (u >= 1) return new(1, 0);
+        float release = u * u * (3 - 2 * u);
+        double distance = elapsed / duration - HoldFraction;
+        if (distance <= 0) return new(0, 0, release);
+        return new((float)(1.06 * distance), GradientWidth, release);
     }
 
     internal LyricSweep Part(float start, float width, float total) =>
-        new((End * total - start) / width, Softness * total / width);
+        new((End * total - start) / width, Softness * total / width, Release);
 
     // Keep both transitions in one shader. Clipping a gradient stop at
     // a line break would prematurely turn the last letters neutral.

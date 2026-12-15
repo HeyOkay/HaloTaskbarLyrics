@@ -17,6 +17,7 @@ internal sealed partial class NativeLyricsFlyout
         internal float Opacity = .3f;
         internal double LeftAt = double.NegativeInfinity;
         internal LyricSweep Fade;
+        internal float Progress;
     }
 
     readonly List<Row> rows = [];
@@ -183,9 +184,24 @@ internal sealed partial class NativeLyricsFlyout
             if (i <= index && seekLine < 0)
             {
                 var start = lines![i].Time;
-                row.Fade = LyricSweep.At((pos - start).TotalSeconds, (host.LineEndAt(i) - start).TotalSeconds, row.Width);
+                var elapsed = (pos - start).TotalSeconds;
+                var duration = (host.LineEndAt(i) - start).TotalSeconds;
+                // Lead time moves the viewport before the next cue. Let
+                // the outgoing line finish filling instead of snapping to 100%.
+                row.Progress = i == index ? fill : duration > 0 ? Unit(elapsed / duration) : 1;
+                if (i + 1 < lines.Count)
+                {
+                    var next = lines[i + 1].Time;
+                    row.Fade = LyricSweep.At(elapsed, duration,
+                        (next - start).TotalSeconds, (host.LineEndAt(i + 1) - next).TotalSeconds);
+                }
+                else row.Fade = LyricSweep.At(elapsed, duration);
             }
-            else row.Fade = i == index ? default : new(1, 0);
+            else
+            {
+                row.Progress = i == index ? 0 : 1;
+                row.Fade = i == index ? default : new(1, 0);
+            }
             float distance = Math.Abs(row.Center - view) / Step;
             float alpha = index == i ? 1 : Math.Max(.16f, .62f - .14f * distance) * (i < index ? .85f : 1);
             row.Opacity = first ? alpha : Ease(row.Opacity, alpha, dt, .12f);
@@ -261,7 +277,7 @@ internal sealed partial class NativeLyricsFlyout
                     lineY += leading;
                     continue;
                 }
-                float progress = current ? Unit((fill * row.Width - part.Start) / Math.Max(1, part.Width)) : 1;
+                float progress = reading ? 1 : Unit((row.Progress * row.Width - part.Start) / Math.Max(1, part.Width));
                 var fade = reading || i > playingLine ? new LyricSweep(1, 0)
                     : row.Fade.Part(part.Start, Math.Max(1, part.Width), row.Width);
                 DrawPart(canvas, part, lineY, current, age, progress, fade, reading ? .88f : row.Opacity, blur, row);

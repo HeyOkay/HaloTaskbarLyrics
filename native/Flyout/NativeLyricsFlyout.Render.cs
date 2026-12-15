@@ -36,10 +36,10 @@ internal sealed partial class NativeLyricsFlyout
         float glow = current && host.Prefs.Glow && fade.Start < 1
             ? (float)LyricGlow.FadeIn(age) * opacity : 0;
         if (glow > 0 && progress > 0) GlowPart(canvas, row, part, x, y, glow, fade);
-        var color = host.Prefs.AccentSung ? sung : foreground;
+        var color = host.Prefs.AccentSung ? Mix(sung, foreground, fade.Release) : foreground;
         using var fillShader = fade.End > 0 && fade.Start < 1 && host.Prefs.AccentSung
             ? fade.Shader(x, Math.Max(1, part.Width), progress, foreground, color, foreground.WithAlpha(97), sweepColors, sweepStops)
-            : current && progress < 1 ? palette.Fill(x, part.Width, progress, color, foreground.WithAlpha(97)) : null;
+            : progress < 1 ? palette.Fill(x, part.Width, progress, color, foreground.WithAlpha(97)) : null;
         ink.Shader = fillShader;
         ink.Color = Alpha(fillShader != null ? SKColors.White : fade.Start >= 1 ? foreground : color, opacity);
         ink.MaskFilter = Blur(blur);

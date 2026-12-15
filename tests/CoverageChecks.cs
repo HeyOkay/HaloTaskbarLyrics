@@ -143,23 +143,30 @@ internal static class CoverageChecks
         using var bitmap = new SKBitmap(400, 4);
         using var canvas = new SKCanvas(bitmap);
         using var paint = new SKPaint();
-        if (Math.Abs(LyricSweep.Delay(45) - 2.65) > .0001 ||
-            Math.Abs(LyricSweep.Delay(260) - 2.1) > .0001 ||
-            Math.Abs(LyricSweep.Delay(540) - 1.55) > .0001 ||
-            LyricSweep.At(2, 4, 100).End != 0 || LyricSweep.At(2, 4, 440).End <= 0)
-            throw new Exception("Short lyrics should hold the accent longer");
-        foreach (float width in new[] { 40, 100, 260, 400, 610 })
-        foreach (double duration in new[] { .7, 2, 4, 8 })
+        foreach (double duration in new[] { .35, .7, 2, 4, 8, 12 })
         {
-            double delay = LyricSweep.Delay(width);
-            double t = delay + .32 * duration;
-            var sweep = LyricSweep.At(t, duration, width);
-            var later = LyricSweep.At(t + .1, duration, width);
-            if (Math.Abs(later.End - sweep.End - 1.06 * .1 / duration) > .00001 ||
-                LyricSweep.At(delay, duration, width).End != 0 ||
-                LyricSweep.At(duration + delay + 1.5, duration, width).Start < 1)
-                throw new Exception("Incorrect decay timing");
+            var sweep = LyricSweep.At(.8 * duration, duration);
+            var later = LyricSweep.At(.9 * duration, duration);
+            if (Math.Abs(sweep.End - 1.06 * .28) > .00001 ||
+                Math.Abs(later.End - sweep.End - .106) > .00001 ||
+                LyricSweep.At(.51 * duration, duration).End != 0 ||
+                LyricSweep.At(.53 * duration, duration).End <= 0 ||
+                LyricSweep.At(2 * duration, duration).Start < 1)
+                throw new Exception("Fade must follow the same fraction and speed as the fill at every tempo");
+            double next = 1.1 * duration;
+            foreach (double following in new[] { .35, duration, 12 })
+            {
+                double tail = Math.Min(.45 * duration, .36 * following);
+                var middle = LyricSweep.At(next + .5 * tail, duration, next, following);
+                if (LyricSweep.At(next, duration, next, following).Release != 0 ||
+                    Math.Abs(middle.Release - .5f) > .0001 ||
+                    middle.Part(180, 90, 270).Release != middle.Release ||
+                    LyricSweep.At(next + tail + .001, duration, next, following).Start < 1)
+                    throw new Exception("Previous lyric must release smoothly, including across tempo changes");
+            }
         }
+        if (LyricSweep.At(0, 0).Start < 1 || LyricSweep.At(1, 1, 1, 0).Start < 1)
+            throw new Exception("Coincident cues must not leave the previous line colored");
         void Draw(LyricSweep sweep, float progress, int width, int y)
         {
             using var shader = sweep.Shader(0, width, progress, SKColors.White, SKColors.Red,
@@ -168,19 +175,18 @@ internal static class CoverageChecks
             canvas.DrawRect(0, y, width, 1, paint);
             paint.Shader = null;
         }
-        Draw(LyricSweep.At(4.8, 8, 400), .6f, 400, 0);
-        var wrapped = LyricSweep.At(LyricSweep.Delay(400) + 2.1, 4, 400);
-        if (LyricSweep.At(2.09, 4, 260).End != 0 || LyricSweep.At(2.11, 4, 260).End <= 0 ||
-            wrapped.Softness is < .36f or > .37f)
-            throw new Exception("Incorrect fade delay or softness");
+        Draw(LyricSweep.At(7.36, 8), .92f, 400, 0);
+        var wrapped = LyricSweep.At(4.65, 4);
+        if (wrapped.Softness != .38f)
+            throw new Exception("Incorrect fade softness");
         Draw(wrapped.Part(0, 200, 400), 1, 200, 1);
-        Draw(wrapped.Part(200, 200, 400), .65f, 200, 2);
+        Draw(wrapped.Part(200, 200, 400), 1, 200, 2);
         canvas.Flush();
-        if (bitmap.GetPixel(10, 0) != SKColors.White || bitmap.GetPixel(180, 0) != SKColors.Red ||
-            bitmap.GetPixel(340, 0) != SKColors.Blue ||
+        if (bitmap.GetPixel(10, 0) != SKColors.White || bitmap.GetPixel(205, 0) != SKColors.Red ||
+            bitmap.GetPixel(399, 0) != SKColors.Blue ||
             Math.Abs(bitmap.GetPixel(199, 1).Green - bitmap.GetPixel(0, 2).Green) > 6)
-            throw new Exception($"Fade colors {bitmap.GetPixel(10, 0)}, {bitmap.GetPixel(180, 0)}, " +
-                $"{bitmap.GetPixel(340, 0)}. Wrap {bitmap.GetPixel(199, 1)} -> {bitmap.GetPixel(0, 2)}");
+            throw new Exception($"Fade colors {bitmap.GetPixel(10, 0)}, {bitmap.GetPixel(205, 0)}, " +
+                $"{bitmap.GetPixel(399, 0)}. Wrap {bitmap.GetPixel(199, 1)} -> {bitmap.GetPixel(0, 2)}");
         Console.WriteLine("OK flyout decay speed, fill overlap and wrapped fade continuity");
     }
 
